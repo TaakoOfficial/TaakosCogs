@@ -827,6 +827,27 @@ class MessageStudio(DashboardIntegration, WebUIIntegration, commands.Cog):
         else:
             content = "\n".join(summaries) or "No configured action matched this selection."
             await self._interaction_reply(interaction, content[:2000], ephemeral=True)
+        await self._reset_select_menu(interaction)
+
+    @staticmethod
+    async def _reset_select_menu(interaction: discord.Interaction) -> None:
+        """Re-render the message so a used select menu clears its selections.
+
+        Discord keeps the chosen options in the client after submission, so reopening the
+        menu would resubmit them and, for toggle actions, flip the roles back.
+        """
+        data = interaction.data if isinstance(interaction.data, dict) else {}
+        message = interaction.message
+        if message is None or "values" not in data:
+            return
+        try:
+            if message.flags.components_v2:
+                view = discord.ui.LayoutView.from_message(message, timeout=None)
+            else:
+                view = discord.ui.View.from_message(message, timeout=None)
+            await message.edit(view=view)
+        except (discord.HTTPException, discord.Forbidden):
+            log.debug("Could not reset select menu on message %s", message.id, exc_info=True)
 
     @staticmethod
     def _format_action_text(text: str, interaction: discord.Interaction, values: list[str]) -> str:
