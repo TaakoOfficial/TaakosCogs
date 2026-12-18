@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.2
+
+- Fixed select menu choices staying selected after a component action ran, which resubmitted them (and re-toggled roles) when the menu was reopened. The message is now re-rendered to clear the selection.
+
 ## 2.0.1
 
 - Fixed Discord OAuth returning to the login page by allowing the new session cookie on the callback's safe top-level redirect.
