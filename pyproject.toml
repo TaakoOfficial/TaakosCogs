@@ -42,5 +42,8 @@ extend-select = [
     "COM818", "DTZ", "N", "ASYNC"
 ]
 
+[tool.ruff.lint.flake8-import-conventions.aliases]
+datetime = "datetime"
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
