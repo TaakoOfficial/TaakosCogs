@@ -2,7 +2,7 @@
     "$schema": "https://raw.githubusercontent.com/Cog-Creators/Red-DiscordBot/V3/develop/schema/red_cog.schema.json",
     "name": "operationscenter",
     "author": ["Taako"],
-    "version": "1.0.1",
+    "version": "1.0.2",
     "description": "An optional operations control plane with unified cog status, guided setup, bounded integration audits, failure notifications, and durable retries for supported TaakosCogs integrations.",
     "install_msg": "Run `[p]operationscenter setup #staff-operations` for guided optional integration setup.",
     "short": "Unified operations status, integration audits, setup, and retries.",

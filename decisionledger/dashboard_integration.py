@@ -4,31 +4,15 @@
 from __future__ import annotations
 
 import html
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any
 
-from redbot.core import commands
+from .dashboard_kit import DashboardKit, dashboard_page
 
 if TYPE_CHECKING:
     import discord
 
 
-def dashboard_page(*args, **kwargs):
-    def decorator(func: Callable):
-        func.__dashboard_decorator_params__ = (args, kwargs)
-        return func
-
-    return decorator
-
-
-class DashboardIntegration:
-    @commands.Cog.listener()
-    async def on_dashboard_cog_add(self, dashboard_cog: commands.Cog) -> None:
-        handler = dashboard_cog.rpc.third_parties_handler
-        try:
-            handler.add_third_party(self, overwrite=True)
-        except TypeError:
-            handler.add_third_party(self)
-
+class DashboardIntegration(DashboardKit):
     @dashboard_page(name=None, description="Inspect decision counts and configure approval separation.", methods=("GET", "POST"))
     async def dashboard_page(self, user: discord.User, guild: discord.Guild, **kwargs: Any):
         member = guild.get_member(user.id)

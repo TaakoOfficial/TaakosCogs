@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import html
 import logging
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 from redbot.core import commands
+
+from .dashboard_kit import DashboardKit, dashboard_page
 
 if TYPE_CHECKING:
     import discord
@@ -16,33 +18,19 @@ if TYPE_CHECKING:
 log = logging.getLogger("red.taakoscogs.whmcs.dashboard")
 
 
-def dashboard_page(*args, **kwargs):
-    def decorator(func: Callable):
-        func.__dashboard_decorator_params__ = (args, kwargs)
-        return func
+class DashboardIntegration(DashboardKit):
+    dashboard_allow_guild_owner = True
 
-    return decorator
-
-
-class DashboardIntegration:
     """WHMCS API, access policy, and ticket-channel controls."""
-
-    @commands.Cog.listener()
-    async def on_dashboard_cog_add(self, dashboard_cog: commands.Cog) -> None:
-        handler = dashboard_cog.rpc.third_parties_handler
-        try:
-            handler.add_third_party(self, overwrite=True)
-        except TypeError:
-            handler.add_third_party(self)
 
     @dashboard_page(name=None, description="Configure WHMCS API access and ticket channels.", methods=("GET", "POST"))
     async def dashboard_page(self, user: discord.User, guild: discord.Guild, **kwargs: Any):
-        if not await self._whmcs_can_manage(user, guild):
+        if not await self.dashboard_can_manage(user, guild):
             return {"status": 1, "error_title": "Insufficient Permissions", "error_message": "Manage Server is required."}
         notices = []
         if kwargs.get("method", "GET").upper() == "POST":
             try:
-                await self._whmcs_save(guild, self._whmcs_form(kwargs))
+                await self._whmcs_save(guild, self.dashboard_form(kwargs))
             except (commands.CommandError, ValueError) as error:
                 notices.append({"message": str(error), "category": "error"})
             except Exception:
@@ -59,19 +47,19 @@ class DashboardIntegration:
         return {
             "status": 0,
             "notifications": notices,
-            "web_content": {"source": self._whmcs_source(guild, data, self._whmcs_csrf(kwargs)), "expanded": True},
+            "web_content": {"source": self._whmcs_source(guild, data, self.dashboard_csrf(kwargs)), "expanded": True},
         }
 
     async def _whmcs_save(self, guild, form):
         current_api = await self.config.guild(guild).api_config()
-        url = self._whmcs_value(form, "url").strip().rstrip("/")
+        url = self.dashboard_value(form, "url").strip().rstrip("/")
         if url:
             parsed = urlparse(url)
             if parsed.scheme not in {"http", "https"} or not parsed.netloc:
                 raise commands.BadArgument("WHMCS URL must be a complete http:// or https:// address.")
-        identifier = self._whmcs_value(form, "identifier").strip()
-        secret = self._whmcs_value(form, "secret").strip()
-        access_key = self._whmcs_value(form, "access_key").strip()
+        identifier = self.dashboard_value(form, "identifier").strip()
+        secret = self.dashboard_value(form, "secret").strip()
+        access_key = self.dashboard_value(form, "access_key").strip()
         api = {
             "url": url or None,
             "identifier": identifier or None,
@@ -79,12 +67,12 @@ class DashboardIntegration:
             "access_key": access_key or current_api.get("access_key"),
         }
         rate_limit = self._whmcs_int(form, "rate_limit", 1, 1000)
-        color_text = self._whmcs_value(form, "embed_color", "#7289DA").lstrip("#")
+        color_text = self.dashboard_value(form, "embed_color", "#7289DA").lstrip("#")
         try:
             color = int(color_text, 16)
         except ValueError as error:
             raise commands.BadArgument("Choose a valid embed color.") from error
-        prefix = self._whmcs_value(form, "channel_prefix", "whmcs-ticket-").strip().lower()
+        prefix = self.dashboard_value(form, "channel_prefix", "whmcs-ticket-").strip().lower()
         if (
             not prefix
             or len(prefix) > 40
@@ -141,27 +129,6 @@ class DashboardIntegration:
 <div class="card"><h3>API behavior</h3><div class="grid"><label>Requests per minute<input type="number" name="rate_limit" min="1" max="1000" value="{int(settings.get("rate_limit", 60))}"></label><label>Embed color<input type="color" name="embed_color" value="#{int(settings.get("embed_color", 0x7289DA)):06X}"></label><label class="check"><input type="checkbox" name="show_sensitive"{checked(settings.get("show_sensitive"))}> Show sensitive fields in command results</label><label class="check"><input type="checkbox" name="auto_sync"{checked(settings.get("auto_sync"))}> Enable automatic synchronization</label></div></div>
 <div class="card"><h3>Discord ticket channels</h3><div class="grid"><label class="check"><input type="checkbox" name="ticket_enabled"{checked(tickets.get("enabled"))}> Create ticket channels</label><label>Open-ticket category<select name="category_id">{categories}</select></label><label>Archive category<select name="archive_category_id">{archive_categories}</select></label><label>Channel prefix<input name="channel_prefix" maxlength="40" value="{value(tickets.get("channel_prefix", "whmcs-ticket-"))}"></label><label class="check"><input type="checkbox" name="auto_archive"{checked(tickets.get("auto_archive", True))}> Archive channels when tickets close</label></div></div><button class="btn btn-primary">Save WHMCS Settings</button></form></section>"""
 
-    async def _whmcs_can_manage(self, user, guild):
-        member = guild.get_member(user.id)
-        return bool(
-            user.id in getattr(self.bot, "owner_ids", set())
-            or user.id == guild.owner_id
-            or (member and await self.bot.is_admin(member))
-            or (member and member.guild_permissions.manage_guild),
-        )
-
-    @staticmethod
-    def _whmcs_form(kwargs):
-        data = kwargs.get("data") or {}
-        return (data.get("form") or data.get("json") or {}) if isinstance(data, dict) else data
-
-    @staticmethod
-    def _whmcs_value(form, key, default=""):
-        value = form.get(key, default) if hasattr(form, "get") else default
-        if isinstance(value, (list, tuple)):
-            value = value[0] if value else default
-        return default if value is None else str(value)
-
     @classmethod
     def _whmcs_values(cls, form, key):
         if hasattr(form, "getlist"):
@@ -173,12 +140,12 @@ class DashboardIntegration:
 
     @classmethod
     def _whmcs_checked(cls, form, key):
-        return cls._whmcs_value(form, key).lower() in {"1", "true", "on", "yes"}
+        return cls.dashboard_value(form, key).lower() in {"1", "true", "on", "yes"}
 
     @classmethod
     def _whmcs_int(cls, form, key, minimum, maximum):
         try:
-            value = int(cls._whmcs_value(form, key))
+            value = int(cls.dashboard_value(form, key))
         except ValueError as error:
             raise commands.BadArgument("Rate limit must be a number.") from error
         if not minimum <= value <= maximum:
@@ -200,7 +167,7 @@ class DashboardIntegration:
 
     @classmethod
     def _whmcs_category(cls, guild, form, key):
-        raw = cls._whmcs_value(form, key)
+        raw = cls.dashboard_value(form, key)
         if not raw:
             return None
         try:
@@ -226,10 +193,3 @@ class DashboardIntegration:
             f'<option value="{category.id}"{" selected" if category.id == selected else ""}>{html.escape(category.name)}</option>'
             for category in guild.categories
         )
-
-    @staticmethod
-    def _whmcs_csrf(kwargs):
-        token = kwargs.get("csrf_token")
-        if not isinstance(token, (tuple, list)) or len(token) != 2:
-            return ""
-        return f'<input type="hidden" name="csrf_token" value="{html.escape(str(token[1]), quote=True)}">'

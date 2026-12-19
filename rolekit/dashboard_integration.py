@@ -5,35 +5,18 @@ from __future__ import annotations
 import html
 import logging
 from string import Formatter
-from typing import Any, Callable
+from typing import Any
 
 import discord
 from redbot.core import commands
 
+from .dashboard_kit import DashboardKit, dashboard_page
+
 log = logging.getLogger("red.taakoscogs.rolekit.dashboard")
 
 
-def dashboard_page(*args, **kwargs):
-    """Dashboard page decorator compatible with Red-Web-Dashboard."""
-
-    def decorator(func: Callable):
-        func.__dashboard_decorator_params__ = (args, kwargs)
-        return func
-
-    return decorator
-
-
-class DashboardIntegration:
+class DashboardIntegration(DashboardKit):
     """Purpose-built dashboard for RoleKit."""
-
-    @commands.Cog.listener()
-    async def on_dashboard_cog_add(self, dashboard_cog: commands.Cog) -> None:
-        """Register the cog as a Red-Web-Dashboard third party."""
-        handler = dashboard_cog.rpc.third_parties_handler
-        try:
-            handler.add_third_party(self, overwrite=True)
-        except TypeError:
-            handler.add_third_party(self)
 
     @dashboard_page(
         name=None,
@@ -47,7 +30,7 @@ class DashboardIntegration:
         **kwargs: Any,
     ) -> dict[str, Any]:
         """Render and process the role-pack and leveling dashboard."""
-        if not await self._dashboard_can_manage(user, guild):
+        if not await self.dashboard_can_manage(user, guild):
             return {
                 "status": 1,
                 "error_title": "Insufficient Permissions",
@@ -57,7 +40,7 @@ class DashboardIntegration:
         notifications: list[dict[str, str]] = []
         if kwargs.get("method", "GET").upper() == "POST":
             form = self._dashboard_form(kwargs)
-            action = self._dashboard_value(form, "action")
+            action = self.dashboard_value(form, "action")
             try:
                 message = await self._dashboard_handle_action(guild, action, form)
             except (commands.CommandError, ValueError, TypeError) as error:
@@ -89,18 +72,6 @@ class DashboardIntegration:
             "web_content": {"source": source, "expanded": True},
         }
 
-    async def _dashboard_can_manage(
-        self,
-        user: discord.User,
-        guild: discord.Guild,
-    ) -> bool:
-        member = guild.get_member(user.id)
-        is_owner = user.id in getattr(self.bot, "owner_ids", set())
-        is_admin = member is not None and await self.bot.is_admin(member)
-        return bool(
-            is_owner or is_admin or (member is not None and member.guild_permissions.manage_guild),
-        )
-
     async def _dashboard_handle_action(
         self,
         guild: discord.Guild,
@@ -112,7 +83,7 @@ class DashboardIntegration:
         if action == "save_rewards":
             return await self._dashboard_save_rewards(guild, form)
         if action == "create_pack":
-            pack = self._normalize_pack(self._dashboard_value(form, "pack"))
+            pack = self._normalize_pack(self.dashboard_value(form, "pack"))
             if pack not in self.PACK_LABELS:
                 raise commands.BadArgument("Choose a valid role pack.")
             if guild.me is None or not guild.me.guild_permissions.manage_roles:
@@ -163,7 +134,7 @@ class DashboardIntegration:
             if blocked_role_id not in blocked_role_ids:
                 blocked_role_ids.append(blocked_role_id)
 
-        level_up_message = self._dashboard_value(form, "level_up_message").strip()
+        level_up_message = self.dashboard_value(form, "level_up_message").strip()
         if not 1 <= len(level_up_message) <= 2000:
             raise commands.BadArgument("The level-up message must contain 1 to 2,000 characters.")
         try:
@@ -206,7 +177,7 @@ class DashboardIntegration:
         return f"Activity leveling settings saved; leveling is {state}."
 
     async def _dashboard_save_rewards(self, guild: discord.Guild, form: Any) -> str:
-        raw_mapping = self._dashboard_value(form, "level_roles")
+        raw_mapping = self.dashboard_value(form, "level_roles")
         rewards: dict[str, int] = {}
         for line_number, raw_line in enumerate(raw_mapping.splitlines(), start=1):
             line = raw_line.strip()
@@ -246,7 +217,7 @@ class DashboardIntegration:
         kwargs: dict[str, Any],
     ) -> str:
         settings = await self.config.guild(guild).all()
-        csrf = self._dashboard_csrf(kwargs)
+        csrf = self.dashboard_csrf(kwargs)
         pack_cards = self._dashboard_pack_cards(guild, csrf)
         channel_options = self._dashboard_channel_options(
             guild,
@@ -452,13 +423,6 @@ class DashboardIntegration:
             return data.get("form") or data.get("json") or {}
         return data
 
-    @staticmethod
-    def _dashboard_value(form: Any, key: str, default: str = "") -> str:
-        value = form.get(key, default) if hasattr(form, "get") else default
-        if isinstance(value, (list, tuple)):
-            value = value[0] if value else default
-        return default if value is None else str(value)
-
     @classmethod
     def _dashboard_values(cls, form: Any, key: str) -> list[str]:
         if hasattr(form, "getlist"):
@@ -470,7 +434,7 @@ class DashboardIntegration:
 
     @classmethod
     def _dashboard_checked(cls, form: Any, key: str) -> bool:
-        return cls._dashboard_value(form, key).lower() in {"1", "true", "yes", "on"}
+        return cls.dashboard_value(form, key).lower() in {"1", "true", "yes", "on"}
 
     @staticmethod
     def _dashboard_checked_attr(value: Any) -> str:
@@ -486,7 +450,7 @@ class DashboardIntegration:
         maximum: int,
     ) -> int:
         try:
-            value = int(cls._dashboard_value(form, key))
+            value = int(cls.dashboard_value(form, key))
         except ValueError as error:
             raise commands.BadArgument(f"{key.replace('_', ' ').title()} must be a number.") from error
         if not minimum <= value <= maximum:
@@ -497,17 +461,10 @@ class DashboardIntegration:
 
     @classmethod
     def _dashboard_optional_id(cls, form: Any, key: str) -> int | None:
-        raw_value = cls._dashboard_value(form, key).strip()
+        raw_value = cls.dashboard_value(form, key).strip()
         if not raw_value:
             return None
         try:
             return int(raw_value)
         except ValueError as error:
             raise commands.BadArgument(f"{key.replace('_', ' ').title()} is invalid.") from error
-
-    @staticmethod
-    def _dashboard_csrf(kwargs: dict[str, Any]) -> str:
-        token = kwargs.get("csrf_token")
-        if not isinstance(token, (tuple, list)) or len(token) != 2:
-            return ""
-        return f'<input type="hidden" name="csrf_token" value="{html.escape(str(token[1]), quote=True)}">'

@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.4.3]
+
+- Internal: the dashboard page uses the shared dashboard helpers (permission check, form, value and CSRF handling) instead of its own copy. No visible change.
+
 ## [1.4.2]
 
 - Fixed: the daily post loop is always started (a post made earlier today no longer disables it after a reload), waits until the bot is ready, commits the new date only after the post succeeded (a failed send no longer skips a day), and one guild's error (for example a bad timezone) no longer kills the loop for every guild.

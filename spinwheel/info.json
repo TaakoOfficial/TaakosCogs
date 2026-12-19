@@ -4,7 +4,7 @@
     "author": [
         "Taako"
     ],
-    "version": "1.0.0",
+    "version": "1.0.2",
     "description": "A polished animated wheel spinner for Red-DiscordBot with secure random selection, saved wheels, color themes, custom palettes, winner removal, slash commands, and a standalone dashboard.",
     "install_msg": "spinwheel loaded. Use `[p]wheel spin <entry, entry, ...>` for an instant wheel, `[p]wheel create` to save one, `/wheel spin` for the slash command, or Red-Web-Dashboard for visual setup.",
     "short": "Animated, colorful, cryptographically random wheels with saved presets and dashboard controls.",

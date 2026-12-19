@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.4
+
+- Internal: the dashboard page uses the shared dashboard helpers (permission check, form, value and CSRF handling) instead of its own copy. No visible change.
+
 ## 1.0.3
 
 - Fixed: tier roles are now rejected when they are @everyone, integration-managed, or the bot lacks Manage Roles, with the specific reason shown, instead of being saved and failing silently on every sync.

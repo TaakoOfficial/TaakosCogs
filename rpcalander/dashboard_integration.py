@@ -5,33 +5,19 @@ from __future__ import annotations
 import html
 import logging
 from datetime import date
-from typing import Any, Callable
+from typing import Any
 
 import discord
 import pytz
 from redbot.core import commands
 
+from .dashboard_kit import DashboardKit, dashboard_page
+
 log = logging.getLogger("red.taakoscogs.rpcalander.dashboard")
 
 
-def dashboard_page(*args, **kwargs):
-    def decorator(func: Callable):
-        func.__dashboard_decorator_params__ = (args, kwargs)
-        return func
-
-    return decorator
-
-
-class DashboardIntegration:
+class DashboardIntegration(DashboardKit):
     """Dashboard mixin for RP calendar and moon settings."""
-
-    @commands.Cog.listener()
-    async def on_dashboard_cog_add(self, dashboard_cog: commands.Cog) -> None:
-        handler = dashboard_cog.rpc.third_parties_handler
-        try:
-            handler.add_third_party(self, overwrite=True)
-        except TypeError:
-            handler.add_third_party(self)
 
     @dashboard_page(
         name=None,
@@ -44,13 +30,13 @@ class DashboardIntegration:
         guild: discord.Guild,
         **kwargs: Any,
     ) -> dict[str, Any]:
-        if not await self._dash_can_manage(user, guild):
+        if not await self.dashboard_can_manage(user, guild):
             return self._dash_error("Insufficient Permissions", "You need Manage Server access.")
         notices = []
         if kwargs.get("method", "GET").upper() == "POST":
-            form = self._dash_form(kwargs)
+            form = self.dashboard_form(kwargs)
             try:
-                message = await self._dash_action(guild, self._dash_value(form, "action"), form)
+                message = await self._dash_action(guild, self.dashboard_value(form, "action"), form)
             except (commands.CommandError, ValueError) as error:
                 notices.append({"message": str(error), "category": "error"})
             except Exception as error:
@@ -68,14 +54,6 @@ class DashboardIntegration:
             "notifications": notices,
             "web_content": {"source": source, "expanded": True},
         }
-
-    async def _dash_can_manage(self, user: discord.User, guild: discord.Guild) -> bool:
-        member = guild.get_member(user.id)
-        return bool(
-            user.id in getattr(self.bot, "owner_ids", set())
-            or (member is not None and await self.bot.is_admin(member))
-            or (member is not None and member.guild_permissions.manage_guild),
-        )
 
     async def _dash_action(self, guild: discord.Guild, action: str, form: Any) -> str:
         if action == "save":
@@ -97,10 +75,10 @@ class DashboardIntegration:
         raise commands.BadArgument("Choose a valid dashboard action.")
 
     async def _dash_save(self, guild: discord.Guild, form: Any) -> None:
-        title = self._dash_value(form, "embed_title").strip()
+        title = self.dashboard_value(form, "embed_title").strip()
         if not 1 <= len(title) <= 256:
             raise commands.BadArgument("Embed title must contain 1 to 256 characters.")
-        timezone_name = self._dash_value(form, "time_zone")
+        timezone_name = self.dashboard_value(form, "time_zone")
         if timezone_name not in pytz.all_timezones:
             raise commands.BadArgument("Choose a valid IANA timezone.")
         color = self._dash_color(form, "embed_color")
@@ -123,7 +101,7 @@ class DashboardIntegration:
 
     async def _dash_source(self, guild: discord.Guild, kwargs: dict[str, Any]) -> str:
         settings = await self._config.guild(guild).all()
-        csrf = self._dash_csrf(kwargs)
+        csrf = self.dashboard_csrf(kwargs)
         channels = self._dash_channel_options(guild, settings.get("channel_id"), optional=True)
         moon_channels = self._dash_channel_options(
             guild,
@@ -189,21 +167,9 @@ color:var(--text,#fff)}}
 </div></section>
 </section>"""
 
-    @staticmethod
-    def _dash_form(kwargs: dict[str, Any]) -> Any:
-        data = kwargs.get("data") or {}
-        return (data.get("form") or data.get("json") or {}) if isinstance(data, dict) else data
-
-    @staticmethod
-    def _dash_value(form: Any, key: str, default: str = "") -> str:
-        value = form.get(key, default) if hasattr(form, "get") else default
-        if isinstance(value, (list, tuple)):
-            value = value[0] if value else default
-        return default if value is None else str(value)
-
     @classmethod
     def _dash_checked(cls, form: Any, key: str) -> bool:
-        return cls._dash_value(form, key).lower() in {"1", "true", "yes", "on"}
+        return cls.dashboard_value(form, key).lower() in {"1", "true", "yes", "on"}
 
     @staticmethod
     def _dash_checked_attr(value: Any) -> str:
@@ -211,7 +177,7 @@ color:var(--text,#fff)}}
 
     @classmethod
     def _dash_channel_id(cls, guild, form, key, *, required: bool) -> int | None:
-        raw = cls._dash_value(form, key).strip()
+        raw = cls.dashboard_value(form, key).strip()
         if not raw and not required:
             return None
         try:
@@ -233,7 +199,7 @@ color:var(--text,#fff)}}
 
     @classmethod
     def _dash_color(cls, form: Any, key: str) -> int:
-        raw = cls._dash_value(form, key).strip().lstrip("#")
+        raw = cls.dashboard_value(form, key).strip().lstrip("#")
         try:
             value = int(raw, 16)
         except ValueError as error:
@@ -244,7 +210,7 @@ color:var(--text,#fff)}}
 
     @classmethod
     def _dash_date(cls, form: Any, key: str) -> str | None:
-        raw = cls._dash_value(form, key).strip()
+        raw = cls.dashboard_value(form, key).strip()
         if not raw:
             return None
         try:
@@ -261,13 +227,6 @@ color:var(--text,#fff)}}
             return date(year, month, day).isoformat()
         except (TypeError, ValueError):
             return ""
-
-    @staticmethod
-    def _dash_csrf(kwargs: dict[str, Any]) -> str:
-        token = kwargs.get("csrf_token")
-        if not isinstance(token, (tuple, list)) or len(token) != 2:
-            return ""
-        return f'<input type="hidden" name="csrf_token" value="{html.escape(str(token[1]), quote=True)}">'
 
     @staticmethod
     def _dash_error(title: str, message: str) -> dict[str, Any]:

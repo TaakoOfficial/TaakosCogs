@@ -1,5 +1,9 @@
 # Changelog
 
+## [2.1.2]
+
+- Internal: the dashboard page uses the shared dashboard helpers (permission check, form, value and CSRF handling) instead of its own copy. No visible change.
+
 ## [2.1.1]
 
 - Fixed: level-reward roles are now rejected when they are @everyone, integration-managed, or the bot lacks Manage Roles (previously only the role hierarchy was checked), with the specific reason shown.

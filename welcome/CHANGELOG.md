@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.2
+
+- Internal: the dashboard page uses the shared dashboard helpers (permission check, form, value and CSRF handling) instead of its own copy. No visible change.
+
 ## 1.4.1
 
 - Internal: refreshed the shared outbound URL guard (adds redirect probing and a TLS probe used by other cogs). No behaviour change.

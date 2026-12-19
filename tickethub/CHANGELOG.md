@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.18.2
+
+- Internal: the dashboard page uses the shared dashboard helpers (permission check, form, value and CSRF handling) instead of its own copy. No visible change.
+
 ## 1.18.1 - 2026-10-28
 
 - Fixed thread tickets adding every member of a broad speak role (such as a basic member role) to new threads. Only support-role members are now auto-added, and `@everyone` is skipped.

@@ -6,9 +6,11 @@ from __future__ import annotations
 import asyncio
 import html
 import logging
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any
 
 from redbot.core import commands
+
+from .dashboard_kit import DashboardKit, dashboard_page
 
 if TYPE_CHECKING:
     import discord
@@ -16,34 +18,20 @@ if TYPE_CHECKING:
 log = logging.getLogger("red.taakoscogs.emojiporter.dashboard")
 
 
-def dashboard_page(*args, **kwargs):
-    def decorator(func: Callable):
-        func.__dashboard_decorator_params__ = (args, kwargs)
-        return func
+class DashboardIntegration(DashboardKit):
+    dashboard_manage_permission = "manage_emojis_and_stickers"
 
-    return decorator
-
-
-class DashboardIntegration:
     """Browse and copy emoji or sticker assets between mutual servers."""
-
-    @commands.Cog.listener()
-    async def on_dashboard_cog_add(self, dashboard_cog: commands.Cog) -> None:
-        handler = dashboard_cog.rpc.third_parties_handler
-        try:
-            handler.add_third_party(self, overwrite=True)
-        except TypeError:
-            handler.add_third_party(self)
 
     @dashboard_page(name=None, description="Browse and copy emojis or stickers between servers.", methods=("GET", "POST"))
     async def dashboard_page(self, user: discord.User, guild: discord.Guild, **kwargs: Any):
-        if not await self._porter_can_manage(user, guild):
+        if not await self.dashboard_can_manage(user, guild):
             return {"status": 1, "error_title": "Insufficient Permissions", "error_message": "Manage Expressions is required."}
-        form = self._porter_form(kwargs)
-        source_id = self._porter_value(form, "source_guild_id")
+        form = self.dashboard_form(kwargs)
+        source_id = self.dashboard_value(form, "source_guild_id")
         source_guild = self.bot.get_guild(int(source_id)) if source_id.isdigit() else None
         notices = []
-        if kwargs.get("method", "GET").upper() == "POST" and self._porter_value(form, "action") in {
+        if kwargs.get("method", "GET").upper() == "POST" and self.dashboard_value(form, "action") in {
             "copy_emojis",
             "copy_stickers",
         }:
@@ -56,13 +44,13 @@ class DashboardIntegration:
                 notices.append({"message": "The asset copy operation failed.", "category": "error"})
             else:
                 notices.append({"message": message, "category": "success"})
-        source = self._porter_source(user, guild, source_guild, self._porter_csrf(kwargs))
+        source = self._porter_source(user, guild, source_guild, self.dashboard_csrf(kwargs))
         return {"status": 0, "notifications": notices, "web_content": {"source": source, "expanded": True}}
 
     async def _porter_copy(self, user, target, form):
         source = self._porter_source_guild(user, form)
-        action = self._porter_value(form, "action")
-        requested = [name.strip() for name in self._porter_value(form, "asset_names").split(",") if name.strip()]
+        action = self.dashboard_value(form, "action")
+        requested = [name.strip() for name in self.dashboard_value(form, "asset_names").split(",") if name.strip()]
         assets = list(source.emojis if action == "copy_emojis" else source.stickers)
         if requested:
             requested_set = set(requested)
@@ -129,7 +117,7 @@ class DashboardIntegration:
         )
 
     def _porter_source_guild(self, user, form):
-        raw = self._porter_value(form, "source_guild_id")
+        raw = self.dashboard_value(form, "source_guild_id")
         try:
             source = self.bot.get_guild(int(raw))
         except ValueError as error:
@@ -137,31 +125,3 @@ class DashboardIntegration:
         if source is None or source.get_member(user.id) is None:
             raise commands.BadArgument("Choose a mutual source server.")
         return source
-
-    async def _porter_can_manage(self, user, guild):
-        member = guild.get_member(user.id)
-        expression_permission = member and getattr(member.guild_permissions, "manage_emojis_and_stickers", False)
-        return bool(
-            user.id in getattr(self.bot, "owner_ids", set())
-            or (member and await self.bot.is_admin(member))
-            or expression_permission,
-        )
-
-    @staticmethod
-    def _porter_form(kwargs):
-        data = kwargs.get("data") or {}
-        return (data.get("form") or data.get("json") or {}) if isinstance(data, dict) else data
-
-    @staticmethod
-    def _porter_value(form, key, default=""):
-        value = form.get(key, default) if hasattr(form, "get") else default
-        if isinstance(value, (list, tuple)):
-            value = value[0] if value else default
-        return default if value is None else str(value)
-
-    @staticmethod
-    def _porter_csrf(kwargs):
-        token = kwargs.get("csrf_token")
-        if not isinstance(token, (tuple, list)) or len(token) != 2:
-            return ""
-        return f'<input type="hidden" name="csrf_token" value="{html.escape(str(token[1]), quote=True)}">'

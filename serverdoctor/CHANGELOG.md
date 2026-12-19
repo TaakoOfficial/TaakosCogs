@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.2
+
+- Internal: the dashboard page uses the shared dashboard helpers (permission check, form, value and CSRF handling) instead of its own copy. No visible change.
+
 ## 1.2.1
 
 - Fixed: findings are remembered only after they were reported, so a failed report is retried instead of being lost; one guild's error no longer stops scheduled scans.

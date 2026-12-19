@@ -14,31 +14,13 @@ import discord
 from redbot.core import bank, commands
 
 from .advanced import normalize_component_policy
+from .dashboard_kit import DashboardKit, dashboard_page
 
 log = logging.getLogger("red.taakoscogs.rolemanager.dashboard")
 
 
-def dashboard_page(*args, **kwargs):
-    """Dashboard page decorator compatible with Red-Web-Dashboard."""
-
-    def decorator(func: typing.Callable):
-        func.__dashboard_decorator_params__ = (args, kwargs)
-        return func
-
-    return decorator
-
-
-class DashboardIntegration:
+class DashboardIntegration(DashboardKit):
     """Dashboard integration mixin for RoleManager."""
-
-    @commands.Cog.listener()
-    async def on_dashboard_cog_add(self, dashboard_cog: commands.Cog) -> None:
-        """Register RoleManager as a Red-Web-Dashboard third party."""
-        handler = dashboard_cog.rpc.third_parties_handler
-        try:
-            handler.add_third_party(self, overwrite=True)
-        except TypeError:
-            handler.add_third_party(self)
 
     @dashboard_page(
         name=None,
@@ -52,7 +34,7 @@ class DashboardIntegration:
         **kwargs,
     ) -> dict[str, typing.Any]:
         """Render and process the RoleManager dashboard page."""
-        member, can_manage = await self._dashboard_member_can_manage(user, guild)
+        member, can_manage = await self.dashboard_member_access(user, guild)
         if not can_manage:
             return {
                 "status": 1,
@@ -65,7 +47,7 @@ class DashboardIntegration:
         selected_role_id = self._dashboard_selected_role_id(form_data)
 
         if kwargs.get("method", "GET") == "POST":
-            action = self._dash_value(form_data, "action")
+            action = self.dashboard_value(form_data, "action")
             try:
                 selected_role_id, messages = await self._dashboard_handle_action(
                     guild,
@@ -97,17 +79,6 @@ class DashboardIntegration:
             },
         }
 
-    async def _dashboard_member_can_manage(
-        self,
-        user: discord.User,
-        guild: discord.Guild,
-    ) -> tuple[discord.Member | None, bool]:
-        member = guild.get_member(user.id)
-        is_owner = user.id in getattr(self.bot, "owner_ids", set())
-        is_admin = member is not None and await self.bot.is_admin(member)
-        can_manage = is_owner or is_admin or (member is not None and member.guild_permissions.manage_guild)
-        return member, can_manage
-
     def _dashboard_form_data(self, kwargs: dict[str, typing.Any]) -> typing.Any:
         data = kwargs.get("data") or {}
         if isinstance(data, dict) and ("form" in data or "json" in data):
@@ -115,29 +86,13 @@ class DashboardIntegration:
         return data
 
     def _dashboard_selected_role_id(self, form_data: typing.Any) -> int | None:
-        value = (self._dash_value(form_data, "selected_role_id") or self._dash_value(form_data, "role_id")).strip()
+        value = (self.dashboard_value(form_data, "selected_role_id") or self.dashboard_value(form_data, "role_id")).strip()
         if not value:
             return None
         try:
             return int(value)
         except (TypeError, ValueError):
             return None
-
-    def _dash_value(
-        self,
-        form_data: typing.Any,
-        key: str,
-        default: str = "",
-    ) -> str:
-        if hasattr(form_data, "get"):
-            value = form_data.get(key, default)
-        else:
-            return default
-        if isinstance(value, (list, tuple)):
-            value = value[0] if value else default
-        if value is None:
-            return default
-        return str(value)
 
     def _dash_values(self, form_data: typing.Any, key: str) -> list[str]:
         if hasattr(form_data, "getlist"):
@@ -151,18 +106,18 @@ class DashboardIntegration:
 
     def _dash_bool(self, form_data: typing.Any, key: str) -> bool:
         if hasattr(form_data, "__contains__") and key in form_data:
-            value = self._dash_value(form_data, key, "1").lower()
+            value = self.dashboard_value(form_data, key, "1").lower()
             return value not in {"0", "false", "off", "no", ""}
         return False
 
     def _dashboard_active_tab(self, kwargs: dict[str, typing.Any]) -> str:
         form_data = self._dashboard_form_data(kwargs)
-        selected = self._dash_value(form_data, "active_tab").lower()
+        selected = self.dashboard_value(form_data, "active_tab").lower()
         valid_tabs = {"overview", "roles", "members", "panels", "data"}
         if selected in valid_tabs:
             return selected
 
-        action = self._dash_value(form_data, "action").lower()
+        action = self.dashboard_value(form_data, "action").lower()
         action_tabs = {
             "save_guild_settings": "overview",
             "create_role": "overview",
@@ -210,7 +165,7 @@ class DashboardIntegration:
         return action_tabs.get(action, "overview")
 
     def _dash_optional_id(self, form_data: typing.Any, key: str) -> int | None:
-        value = self._dash_value(form_data, key).strip()
+        value = self.dashboard_value(form_data, key).strip()
         if not value:
             return None
         try:
@@ -223,12 +178,6 @@ class DashboardIntegration:
         if value is None:
             raise commands.BadArgument(f"`{key}` is required.")
         return value
-
-    def _dash_csrf(self, kwargs: dict[str, typing.Any]) -> str:
-        csrf_token = kwargs.get("csrf_token")
-        if not isinstance(csrf_token, (tuple, list)) or len(csrf_token) != 2:
-            return ""
-        return f'<input type="hidden" name="csrf_token" value="{html.escape(str(csrf_token[1]), quote=True)}">'
 
     async def _dashboard_handle_action(
         self,
@@ -497,7 +446,7 @@ class DashboardIntegration:
             return selected_role_id, messages
 
         if action == "inspect_import":
-            source = self._dash_value(form_data, "import_source").lower()
+            source = self.dashboard_value(form_data, "import_source").lower()
             counts = await self._inspect_legacy_source(guild, source)
             summary = ", ".join(f"{key.replace('_', ' ')}: {value}" for key, value in counts.items())
             messages.append({"message": f"{source.title()} preview — {summary}", "category": "success"})
@@ -517,7 +466,7 @@ class DashboardIntegration:
             return selected_role_id, messages
 
         if action == "migration_reconcile":
-            mode = self._dash_value(form_data, "reconcile_mode", "add").lower()
+            mode = self.dashboard_value(form_data, "reconcile_mode", "add").lower()
             if mode not in {"add", "sync"}:
                 raise commands.BadArgument("Reconciliation mode must be add or sync.")
             if mode == "sync" and not self._dash_bool(form_data, "confirm_full_sync"):
@@ -535,12 +484,12 @@ class DashboardIntegration:
             return selected_role_id, messages
 
         if action == "migration_backup":
-            backup_id = await self._create_config_backup(guild, self._dash_value(form_data, "backup_label", "dashboard")[:80])
+            backup_id = await self._create_config_backup(guild, self.dashboard_value(form_data, "backup_label", "dashboard")[:80])
             messages.append({"message": f"Created backup {backup_id}.", "category": "success"})
             return selected_role_id, messages
 
         if action == "migration_restore":
-            backup_id = self._dash_value(form_data, "backup_id").strip()
+            backup_id = self.dashboard_value(form_data, "backup_id").strip()
             if not self._dash_bool(form_data, "confirm_restore"):
                 raise commands.BadArgument("Confirm the backup restore first.")
             safety = await self._create_config_backup(guild, "before-dashboard-restore")
@@ -570,8 +519,8 @@ class DashboardIntegration:
             return selected_role_id, messages
 
         if action == "save_target_preset":
-            name = self._dash_value(form_data, "target_name").casefold().strip()
-            query = self._dash_value(form_data, "target_query").strip()
+            name = self.dashboard_value(form_data, "target_name").casefold().strip()
+            query = self.dashboard_value(form_data, "target_query").strip()
             if not name or len(name) > 50:
                 raise commands.BadArgument("Target preset names must be 1-50 characters.")
             matched = await self._members_from_query(guild, query)
@@ -583,7 +532,7 @@ class DashboardIntegration:
             return selected_role_id, messages
 
         if action == "delete_target_preset":
-            name = self._dash_value(form_data, "target_name").casefold().strip()
+            name = self.dashboard_value(form_data, "target_name").casefold().strip()
             async with self.config.guild(guild).target_presets() as presets:
                 if presets.pop(name, None) is None:
                     raise commands.BadArgument("That target preset was not found.")
@@ -593,12 +542,12 @@ class DashboardIntegration:
         if action == "start_bulk_job":
             if not self._dash_bool(form_data, "confirm_bulk_job"):
                 raise commands.BadArgument("Confirm starting the background job first.")
-            job_action = self._dash_value(form_data, "job_action", "add").lower()
+            job_action = self.dashboard_value(form_data, "job_action", "add").lower()
             if job_action not in {"add", "remove"}:
                 raise commands.BadArgument("Job action must be add or remove.")
             role = self._dashboard_role_from_form(guild, form_data, "job_role_id")
             self._dashboard_check_role_manageable(guild, role, member)
-            query = self._dash_value(form_data, "job_query").strip()
+            query = self.dashboard_value(form_data, "job_query").strip()
             matched = await self._members_from_query(guild, query)
             if not matched:
                 raise commands.BadArgument("No members matched that target query.")
@@ -624,7 +573,7 @@ class DashboardIntegration:
             return selected_role_id, messages
 
         if action == "cancel_bulk_job":
-            job_id = self._dash_value(form_data, "job_id").strip()
+            job_id = self.dashboard_value(form_data, "job_id").strip()
             task = self._bulk_tasks.get(f"{guild.id}:{job_id}")
             if task is None or task.done():
                 raise commands.BadArgument("That job is not currently running.")
@@ -648,9 +597,9 @@ class DashboardIntegration:
                 raise commands.BadArgument("That member is not in the server.")
             role = self._dashboard_role_from_form(guild, form_data, "temp_action_role_id")
             self._dashboard_check_role_manageable(guild, role, member)
-            operation = self._dash_value(form_data, "temp_action_operation").lower()
+            operation = self.dashboard_value(form_data, "temp_action_operation").lower()
             if operation == "extend":
-                seconds = self._parse_duration(self._dash_value(form_data, "temp_action_duration"))
+                seconds = self._parse_duration(self.dashboard_value(form_data, "temp_action_duration"))
                 found = False
                 async with self.config.guild(guild).temporary_roles() as records:
                     for item in records:
@@ -757,7 +706,7 @@ class DashboardIntegration:
         form_data: typing.Any,
     ) -> tuple[str, bool]:
         status_labels = self._dash_bool(form_data, "self_role_status_labels")
-        atomic = self._dash_value(form_data, "atomic", "inherit").lower()
+        atomic = self.dashboard_value(form_data, "atomic", "inherit").lower()
         if atomic == "inherit":
             await self.config.guild(guild).atomic.clear()
             await self.config.guild(guild).self_role_status_labels.set(status_labels)
@@ -784,12 +733,12 @@ class DashboardIntegration:
         me = guild.me
         if me is None or not me.guild_permissions.manage_roles:
             raise commands.BadArgument("The bot needs Manage Roles.")
-        name = self._dash_value(form_data, "new_role_name").strip()
+        name = self.dashboard_value(form_data, "new_role_name").strip()
         if not name or len(name) > 100:
             raise commands.BadArgument(
                 "Role name must contain between 1 and 100 characters.",
             )
-        color = self._dashboard_color(self._dash_value(form_data, "new_role_color"))
+        color = self._dashboard_color(self.dashboard_value(form_data, "new_role_color"))
         return await guild.create_role(
             name=name,
             color=color,
@@ -856,8 +805,8 @@ class DashboardIntegration:
         member: discord.Member | None,
         form_data: typing.Any,
     ) -> str:
-        name = self._normalise_rule_name(self._dash_value(form_data, "rule_name"))
-        trigger_event = self._dash_value(form_data, "rule_event", "add").lower()
+        name = self._normalise_rule_name(self.dashboard_value(form_data, "rule_name"))
+        trigger_event = self.dashboard_value(form_data, "rule_event", "add").lower()
         if trigger_event not in {"add", "remove"}:
             raise commands.BadArgument("Rule event must be add or remove.")
         trigger = self._dashboard_role_from_form(
@@ -906,7 +855,7 @@ class DashboardIntegration:
         guild: discord.Guild,
         form_data: typing.Any,
     ) -> str:
-        name = self._normalise_rule_name(self._dash_value(form_data, "rule_name"))
+        name = self._normalise_rule_name(self.dashboard_value(form_data, "rule_name"))
         async with self.config.guild(guild).role_rules() as rules:
             if rules.pop(name, None) is None:
                 raise commands.BadArgument(f"Role rule `{name}` was not found.")
@@ -919,15 +868,15 @@ class DashboardIntegration:
         role: discord.Role,
         form_data: typing.Any,
     ) -> None:
-        role_name = self._dash_value(form_data, "role_name", role.name).strip()
+        role_name = self.dashboard_value(form_data, "role_name", role.name).strip()
         if not role_name or len(role_name) > 100:
             raise commands.BadArgument(
                 "Role name must contain between 1 and 100 characters.",
             )
-        color = self._dashboard_color(self._dash_value(form_data, "role_color"))
-        duration = self._dash_value(form_data, "temp_duration").strip()
+        color = self._dashboard_color(self.dashboard_value(form_data, "role_color"))
+        duration = self.dashboard_value(form_data, "temp_duration").strip()
         temp_duration = self._parse_duration(duration) if duration else None
-        cost_value = self._dash_value(form_data, "cost").strip()
+        cost_value = self.dashboard_value(form_data, "cost").strip()
         try:
             cost = int(cost_value or 0)
         except ValueError as exc:
@@ -1055,12 +1004,12 @@ class DashboardIntegration:
         role: discord.Role,
         form_data: typing.Any,
     ) -> tuple[str, int | None]:
-        operation = self._dash_value(form_data, "lifecycle_operation").lower()
+        operation = self.dashboard_value(form_data, "lifecycle_operation").lower()
         reason = f"RoleManager dashboard lifecycle action by {actor or 'bot owner'}."
         actor_id = actor.id if actor else None
         if operation == "clone":
             clone = await guild.create_role(
-                name=self._dash_value(form_data, "lifecycle_value", f"{role.name} copy")[:100],
+                name=self.dashboard_value(form_data, "lifecycle_value", f"{role.name} copy")[:100],
                 permissions=role.permissions,
                 color=role.color,
                 hoist=role.hoist,
@@ -1093,7 +1042,7 @@ class DashboardIntegration:
             )
             return f"Moved {role.name} to position {position}.", role.id
         if operation in {"permission_on", "permission_off"}:
-            permission = self._dash_value(form_data, "lifecycle_value").lower().replace(" ", "_")
+            permission = self.dashboard_value(form_data, "lifecycle_value").lower().replace(" ", "_")
             if permission not in discord.Permissions.VALID_FLAGS:
                 raise commands.BadArgument("Enter a valid Discord permission name.")
             enabled = operation == "permission_on"
@@ -1110,7 +1059,7 @@ class DashboardIntegration:
             )
             return f"Set {permission} on {role.name} to {enabled}.", role.id
         if operation == "icon":
-            value = self._dash_value(form_data, "lifecycle_value").strip()
+            value = self.dashboard_value(form_data, "lifecycle_value").strip()
             icon = None if value.casefold() in {"", "none", "clear", "off"} else value
             try:
                 await role.edit(display_icon=icon, reason=reason)
@@ -1151,7 +1100,7 @@ class DashboardIntegration:
         maximum: int,
     ) -> int:
         try:
-            value = int(self._dash_value(form_data, key, str(minimum)) or minimum)
+            value = int(self.dashboard_value(form_data, key, str(minimum)) or minimum)
         except ValueError as exc:
             raise commands.BadArgument(f"{key} must be a whole number.") from exc
         return max(minimum, min(value, maximum))
@@ -1162,7 +1111,7 @@ class DashboardIntegration:
         actor: discord.Member | None,
         form_data: typing.Any,
     ) -> str:
-        operation = self._dash_value(form_data, "sticky_operation", "add").lower()
+        operation = self.dashboard_value(form_data, "sticky_operation", "add").lower()
         role = self._dashboard_role_from_form(guild, form_data, "sticky_role_id")
         self._dashboard_check_role_manageable(guild, role, actor)
         user_id = self._dash_required_id(form_data, "sticky_member_id")
@@ -1228,9 +1177,9 @@ class DashboardIntegration:
         role = self._dashboard_role_from_form(guild, form_data, "temp_role_id")
         self._dashboard_check_role_manageable(guild, role, actor)
         duration = self._parse_duration(
-            self._dash_value(form_data, "temp_give_duration"),
+            self.dashboard_value(form_data, "temp_give_duration"),
         )
-        reason = self._dash_value(
+        reason = self.dashboard_value(
             form_data,
             "temp_give_reason",
             "Temporary role granted from the RoleManager dashboard.",
@@ -1263,7 +1212,7 @@ class DashboardIntegration:
         actor: discord.Member | None,
         form_data: typing.Any,
     ) -> str:
-        operation = self._dash_value(form_data, "operation", "add").lower()
+        operation = self.dashboard_value(form_data, "operation", "add").lower()
         if operation not in {"add", "remove"}:
             raise commands.BadArgument("Role operation must be add or remove.")
         dry_run = self._dash_bool(form_data, "operation_dry_run")
@@ -1271,7 +1220,7 @@ class DashboardIntegration:
             raise commands.BadArgument("Confirm the role operation before applying it.")
         role = self._dashboard_role_from_form(guild, form_data, "operation_role_id")
         self._dashboard_check_role_manageable(guild, role, actor)
-        target_type = self._dash_value(
+        target_type = self.dashboard_value(
             form_data,
             "operation_target_type",
             "member",
@@ -1366,7 +1315,7 @@ class DashboardIntegration:
     ) -> tuple[str, int, str]:
         if not self._dash_bool(form_data, "confirm_import"):
             raise commands.BadArgument("Confirm the import before replacing settings.")
-        source = self._dash_value(form_data, "import_source").lower()
+        source = self.dashboard_value(form_data, "import_source").lower()
         backup_id = await self._create_config_backup(
             guild,
             f"before-{source}-dashboard-import",
@@ -1410,10 +1359,10 @@ class DashboardIntegration:
         channel = guild.get_channel(channel_id)
         if not isinstance(channel, discord.TextChannel):
             raise commands.BadArgument("Reaction panel channel must be a text channel.")
-        title = self._dash_value(form_data, "panel_title").strip()[:256]
+        title = self.dashboard_value(form_data, "panel_title").strip()[:256]
         if not title:
             raise commands.BadArgument("Reaction panel title is required.")
-        raw_bindings = self._dash_value(form_data, "panel_bindings").strip()
+        raw_bindings = self.dashboard_value(form_data, "panel_bindings").strip()
         parts = [part.strip() for part in raw_bindings.replace("\n", "|").split("|") if part.strip()]
         if not parts:
             raise commands.BadArgument("Add at least one `emoji;role` binding.")
@@ -1533,7 +1482,7 @@ class DashboardIntegration:
     ) -> discord.Message:
         channel_id = self._dash_required_id(form_data, "rr_channel_id")
         message_id = self._dash_required_id(form_data, "rr_message_id")
-        emoji = self._dash_value(form_data, "rr_emoji").strip()
+        emoji = self.dashboard_value(form_data, "rr_emoji").strip()
         if not emoji:
             raise commands.BadArgument("Emoji is required.")
         role = self._dashboard_role_from_form(guild, form_data, "rr_role_id")
@@ -1572,7 +1521,7 @@ class DashboardIntegration:
         form_data: typing.Any,
     ) -> int:
         message_id = self._dash_required_id(form_data, "message_id")
-        emoji_key = self._dash_value(form_data, "emoji_key").strip()
+        emoji_key = self.dashboard_value(form_data, "emoji_key").strip()
         if not emoji_key:
             raise commands.BadArgument("Emoji key is required.")
         async with self.config.guild(guild).react_roles() as react_roles:
@@ -1619,7 +1568,7 @@ class DashboardIntegration:
         member: discord.Member | None,
         form_data: typing.Any,
     ) -> str:
-        name = self._dash_value(form_data, "button_name").strip().lower()
+        name = self.dashboard_value(form_data, "button_name").strip().lower()
         if not name or " " in name:
             raise commands.BadArgument("Button name cannot be empty or contain spaces.")
         role = self._dashboard_role_from_form(guild, form_data, "button_role_id")
@@ -1629,12 +1578,12 @@ class DashboardIntegration:
         data = normalize_component_policy(
             {
                 "role_id": role.id,
-                "label": self._dash_value(form_data, "button_label", f"@{role.name}")[:80],
-                "emoji": self._dash_value(form_data, "button_emoji").strip() or None,
+                "label": self.dashboard_value(form_data, "button_label", f"@{role.name}")[:80],
+                "emoji": self.dashboard_value(form_data, "button_emoji").strip() or None,
                 "style": self._button_style_value(
-                    self._dash_value(form_data, "button_style", "secondary"),
+                    self.dashboard_value(form_data, "button_style", "secondary"),
                 ),
-                "mode": self._dash_value(form_data, "button_mode", "toggle"),
+                "mode": self.dashboard_value(form_data, "button_mode", "toggle"),
                 "cooldown_seconds": self._dashboard_bounded_int(form_data, "button_cooldown", 0, 86_400),
                 "max_holders": self._dashboard_bounded_int(form_data, "button_max_holders", 0, 1_000_000),
                 "temp_seconds": self._dashboard_bounded_int(form_data, "button_temp_seconds", 0, 31_536_000),
@@ -1655,7 +1604,7 @@ class DashboardIntegration:
                 "messages": [],
             },
         )
-        if data["mode"] != self._dash_value(form_data, "button_mode", "toggle").lower():
+        if data["mode"] != self.dashboard_value(form_data, "button_mode", "toggle").lower():
             raise commands.BadArgument("Button behavior must be toggle, add, or remove.")
         old_role_id = None
         async with self.config.guild(guild).buttons() as buttons:
@@ -1679,7 +1628,7 @@ class DashboardIntegration:
         guild: discord.Guild,
         form_data: typing.Any,
     ) -> str:
-        name = self._dash_value(form_data, "button_name").strip().lower()
+        name = self.dashboard_value(form_data, "button_name").strip().lower()
         async with self.config.guild(guild).buttons() as buttons:
             data = buttons.pop(name, None)
         if data is None:
@@ -1698,7 +1647,7 @@ class DashboardIntegration:
         member: discord.Member | None,
         form_data: typing.Any,
     ) -> str:
-        name = self._dash_value(form_data, "option_name").strip().lower()
+        name = self.dashboard_value(form_data, "option_name").strip().lower()
         if not name or " " in name:
             raise commands.BadArgument("Option name cannot be empty or contain spaces.")
         role = self._dashboard_role_from_form(guild, form_data, "option_role_id")
@@ -1707,9 +1656,9 @@ class DashboardIntegration:
         await self.config.role(role).self_removable.set(True)
         data = {
             "role_id": role.id,
-            "emoji": self._dash_value(form_data, "option_emoji").strip() or None,
-            "label": self._dash_value(form_data, "option_label", f"@{role.name}")[:100],
-            "description": self._dash_value(form_data, "option_description")[:100],
+            "emoji": self.dashboard_value(form_data, "option_emoji").strip() or None,
+            "label": self.dashboard_value(form_data, "option_label", f"@{role.name}")[:100],
+            "description": self.dashboard_value(form_data, "option_description")[:100],
         }
         old_role_id = None
         async with self.config.guild(guild).select_options() as options:
@@ -1734,7 +1683,7 @@ class DashboardIntegration:
         guild: discord.Guild,
         form_data: typing.Any,
     ) -> str:
-        name = self._dash_value(form_data, "option_name").strip().lower()
+        name = self.dashboard_value(form_data, "option_name").strip().lower()
         async with self.config.guild(guild).select_options() as options:
             data = options.pop(name, None)
         if data is None:
@@ -1757,11 +1706,11 @@ class DashboardIntegration:
         member: discord.Member | None,
         form_data: typing.Any,
     ) -> str:
-        name = self._dash_value(form_data, "menu_name").strip().lower()
+        name = self.dashboard_value(form_data, "menu_name").strip().lower()
         if not name or " " in name:
             raise commands.BadArgument("Menu name cannot be empty or contain spaces.")
         option_names = self._parse_name_list(
-            self._dash_value(form_data, "menu_options"),
+            self.dashboard_value(form_data, "menu_options"),
         )
         saved_options = await self.config.guild(guild).select_options()
         missing = [option for option in option_names if option not in saved_options]
@@ -1770,9 +1719,9 @@ class DashboardIntegration:
         if not option_names:
             raise commands.BadArgument("At least one option is required.")
         try:
-            min_values = int(self._dash_value(form_data, "menu_min", "0") or 0)
+            min_values = int(self.dashboard_value(form_data, "menu_min", "0") or 0)
             max_values = int(
-                self._dash_value(form_data, "menu_max", str(len(option_names))) or len(option_names),
+                self.dashboard_value(form_data, "menu_max", str(len(option_names))) or len(option_names),
             )
         except ValueError as exc:
             raise commands.BadArgument(
@@ -1786,12 +1735,12 @@ class DashboardIntegration:
                 "options": option_names,
                 "min_values": min_values,
                 "max_values": max_values,
-                "placeholder": self._dash_value(
+                "placeholder": self.dashboard_value(
                     form_data,
                     "menu_placeholder",
                     "Pick roles",
                 )[:100],
-                "mode": self._dash_value(form_data, "menu_mode", "toggle"),
+                "mode": self.dashboard_value(form_data, "menu_mode", "toggle"),
                 "cooldown_seconds": self._dashboard_bounded_int(form_data, "menu_cooldown", 0, 86_400),
                 "max_holders": self._dashboard_bounded_int(form_data, "menu_max_holders", 0, 1_000_000),
                 "temp_seconds": self._dashboard_bounded_int(form_data, "menu_temp_seconds", 0, 31_536_000),
@@ -1813,7 +1762,7 @@ class DashboardIntegration:
             },
             select=True,
         )
-        if data["mode"] != self._dash_value(form_data, "menu_mode", "toggle").lower():
+        if data["mode"] != self.dashboard_value(form_data, "menu_mode", "toggle").lower():
             raise commands.BadArgument(
                 "Menu behavior must be toggle, sync, exclusive, or add.",
             )
@@ -1830,7 +1779,7 @@ class DashboardIntegration:
         guild: discord.Guild,
         form_data: typing.Any,
     ) -> str:
-        name = self._dash_value(form_data, "menu_name").strip().lower()
+        name = self.dashboard_value(form_data, "menu_name").strip().lower()
         async with self.config.guild(guild).select_menus() as menus:
             if menus.pop(name, None) is None:
                 raise commands.BadArgument("Select menu was not found.")
@@ -1849,13 +1798,13 @@ class DashboardIntegration:
                 "Component message channel must be a text channel.",
             )
         button_names = self._parse_name_list(
-            self._dash_value(form_data, "component_buttons"),
+            self.dashboard_value(form_data, "component_buttons"),
         )
         select_names = self._parse_name_list(
-            self._dash_value(form_data, "component_selects"),
+            self.dashboard_value(form_data, "component_selects"),
         )
         view = await self._view_for_component_names(guild, button_names, select_names)
-        content = self._dash_value(form_data, "component_text")[:2000] or None
+        content = self.dashboard_value(form_data, "component_text")[:2000] or None
         message = await channel.send(content=content, view=view)
         await self._save_component_message(guild, message, button_names, select_names)
         return message
@@ -1881,13 +1830,13 @@ class DashboardIntegration:
         if guild.me is None or message.author.id != guild.me.id:
             raise commands.BadArgument("I can only edit my own messages.")
         button_names = self._parse_name_list(
-            self._dash_value(form_data, "edit_component_buttons"),
+            self.dashboard_value(form_data, "edit_component_buttons"),
         )
         select_names = self._parse_name_list(
-            self._dash_value(form_data, "edit_component_selects"),
+            self.dashboard_value(form_data, "edit_component_selects"),
         )
         view = await self._view_for_component_names(guild, button_names, select_names)
-        content_value = self._dash_value(form_data, "edit_component_text")
+        content_value = self.dashboard_value(form_data, "edit_component_text")
         kwargs: dict[str, typing.Any] = {"view": view}
         if self._dash_bool(form_data, "edit_component_content"):
             kwargs["content"] = content_value[:2000] or None
@@ -1920,7 +1869,7 @@ class DashboardIntegration:
         audit_history = await self.config.guild(guild).audit_history()
         atomic = await self.config.guild(guild).atomic()
         self_role_status_labels = await self.config.guild(guild).self_role_status_labels()
-        csrf = self._dash_csrf(kwargs)
+        csrf = self.dashboard_csrf(kwargs)
         active_tab = self._dashboard_active_tab(kwargs)
 
         role_stats = await self._dashboard_role_stats(guild)

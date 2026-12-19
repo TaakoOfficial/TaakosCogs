@@ -4,7 +4,7 @@
     "author": [
         "Taako"
     ],
-    "version": "2.1.2",
+    "version": "2.1.3",
     "description": "Advanced living world tracker for character-driven roleplay. Features rich character development, relationship tracking, location management, timeline visualization, and collaborative lore building.",
     "install_msg": "Thank you for installing fable! Use `[p]fable setup` for interactive configuration, then `[p]fable character quickstart` to create your first character. Full documentation available with `[p]help fable`.",
     "short": "Advanced RP world tracker with characters, relationships, and timelines.",

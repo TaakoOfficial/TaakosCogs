@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.1.2]
+
+- Internal: the dashboard page uses the shared dashboard helpers (permission check, form, value and CSRF handling) instead of its own copy. No visible change.
+
 ## [1.1.1]
 
 - Fixed: emoji and sticker downloads now go through the shared outbound URL guard (public hosts only, redirects re-validated, 5 MB cap).

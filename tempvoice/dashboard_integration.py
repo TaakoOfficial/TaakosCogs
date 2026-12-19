@@ -10,30 +10,13 @@ from datetime import datetime, timezone
 import discord
 from redbot.core import commands
 
+from .dashboard_kit import DashboardKit, dashboard_page
+
 log = logging.getLogger("red.taakoscogs.tempvoice.dashboard")
 
 
-def dashboard_page(*args, **kwargs):
-    """Dashboard page decorator compatible with Red-Web-Dashboard."""
-
-    def decorator(func: typing.Callable):
-        func.__dashboard_decorator_params__ = (args, kwargs)
-        return func
-
-    return decorator
-
-
-class DashboardIntegration:
+class DashboardIntegration(DashboardKit):
     """Dashboard integration mixin for TempVoice."""
-
-    @commands.Cog.listener()
-    async def on_dashboard_cog_add(self, dashboard_cog: commands.Cog) -> None:
-        """Register TempVoice as a Red-Web-Dashboard third party."""
-        handler = dashboard_cog.rpc.third_parties_handler
-        try:
-            handler.add_third_party(self, overwrite=True)
-        except TypeError:
-            handler.add_third_party(self)
 
     @dashboard_page(
         name=None,
@@ -47,7 +30,7 @@ class DashboardIntegration:
         **kwargs,
     ) -> dict[str, typing.Any]:
         """Render and process the TempVoice dashboard page."""
-        _member, can_manage = await self._dashboard_member_can_manage(user, guild)
+        _member, can_manage = await self.dashboard_member_access(user, guild)
         if not can_manage:
             return {
                 "status": 1,
@@ -59,7 +42,7 @@ class DashboardIntegration:
         form_data = self._dashboard_form_data(kwargs)
 
         if kwargs.get("method", "GET") == "POST":
-            action = self._dash_value(form_data, "action")
+            action = self.dashboard_value(form_data, "action")
             try:
                 messages = await self._dashboard_handle_action(
                     guild,
@@ -90,17 +73,6 @@ class DashboardIntegration:
             },
         }
 
-    async def _dashboard_member_can_manage(
-        self,
-        user: discord.User,
-        guild: discord.Guild,
-    ) -> tuple[discord.Member | None, bool]:
-        member = guild.get_member(user.id)
-        is_owner = user.id in getattr(self.bot, "owner_ids", set())
-        is_admin = member is not None and await self.bot.is_admin(member)
-        can_manage = is_owner or is_admin or (member is not None and member.guild_permissions.manage_guild)
-        return member, can_manage
-
     def _dashboard_form_data(self, kwargs: dict[str, typing.Any]) -> typing.Any:
         data = kwargs.get("data") or {}
         if isinstance(data, dict) and ("form" in data or "json" in data):
@@ -109,9 +81,9 @@ class DashboardIntegration:
 
     def _dashboard_active_tab(self, kwargs, action_tabs, default):
         form_data = self._dashboard_form_data(kwargs)
-        selected = self._dash_value(form_data, "active_tab").lower()
+        selected = self.dashboard_value(form_data, "active_tab").lower()
         valid = set(action_tabs.values()) | {default}
-        return selected if selected in valid else action_tabs.get(self._dash_value(form_data, "action").lower(), default)
+        return selected if selected in valid else action_tabs.get(self.dashboard_value(form_data, "action").lower(), default)
 
     def _dashboard_tab_button(self, name: str, label: str, active: str) -> str:
         selected = name == active
@@ -191,25 +163,9 @@ class DashboardIntegration:
 </script>
 """
 
-    def _dash_value(
-        self,
-        form_data: typing.Any,
-        key: str,
-        default: str = "",
-    ) -> str:
-        if hasattr(form_data, "get"):
-            value = form_data.get(key, default)
-        else:
-            return default
-        if isinstance(value, (list, tuple)):
-            value = value[0] if value else default
-        if value is None:
-            return default
-        return str(value)
-
     def _dash_bool(self, form_data: typing.Any, key: str) -> bool:
         if hasattr(form_data, "__contains__") and key in form_data:
-            value = self._dash_value(form_data, key, "on").lower()
+            value = self.dashboard_value(form_data, key, "on").lower()
             return value not in {"0", "false", "off", "no", ""}
         return False
 
@@ -223,7 +179,7 @@ class DashboardIntegration:
         maximum: int | None = None,
         optional: bool = False,
     ) -> int | None:
-        value = self._dash_value(form_data, key).strip()
+        value = self.dashboard_value(form_data, key).strip()
         if optional and value == "":
             return None
         try:
@@ -240,7 +196,7 @@ class DashboardIntegration:
         return number
 
     def _dash_optional_id(self, form_data: typing.Any, key: str) -> int | None:
-        value = self._dash_value(form_data, key).strip()
+        value = self.dashboard_value(form_data, key).strip()
         if not value:
             return None
         try:
@@ -253,12 +209,6 @@ class DashboardIntegration:
         if value is None:
             raise commands.BadArgument(f"`{key}` is required.")
         return value
-
-    def _dash_csrf(self, kwargs: dict[str, typing.Any]) -> str:
-        csrf_token = kwargs.get("csrf_token")
-        if not isinstance(csrf_token, (tuple, list)) or len(csrf_token) != 2:
-            return ""
-        return f'<input type="hidden" name="csrf_token" value="{html.escape(str(csrf_token[1]), quote=True)}">'
 
     async def _dashboard_handle_action(
         self,
@@ -326,7 +276,7 @@ class DashboardIntegration:
             maximum=self.MAX_DELETE_DELAY,
         )
         template = self._clean_channel_name(
-            self._dash_value(form_data, "channel_name_template", self.DEFAULT_TEMPLATE),
+            self.dashboard_value(form_data, "channel_name_template", self.DEFAULT_TEMPLATE),
         )
         clone_permissions = self._dash_bool(form_data, "clone_trigger_permissions")
 
@@ -440,7 +390,7 @@ class DashboardIntegration:
         form_data: typing.Any,
     ) -> int:
         channel_id = self._dash_required_id(form_data, "channel_id")
-        confirmation = self._dash_value(form_data, "delete_confirm").strip().lower()
+        confirmation = self.dashboard_value(form_data, "delete_confirm").strip().lower()
         if confirmation != "delete":
             raise commands.BadArgument("Type `delete` to confirm channel cleanup.")
 
@@ -470,7 +420,7 @@ class DashboardIntegration:
     ) -> str:
         settings = await self.config.guild(guild).all()
         records = settings.get("temp_channels") or {}
-        csrf = self._dash_csrf(kwargs)
+        csrf = self.dashboard_csrf(kwargs)
         active_rows, active_count, stale_count = self._active_channel_rows(
             guild,
             records,

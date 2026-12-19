@@ -1,5 +1,9 @@
 # 📝 YALC Changelog
 
+## [4.2.1]
+
+- Internal: the dashboard page uses the shared dashboard helpers (permission check, form, value and CSRF handling) instead of its own copy. No visible change.
+
 ## [v4.2.0] - 2026-08-03
 
 - Added exact per-role audit correlation for rapid same-member role changes, including add/remove direction and multi-role audit entries.
