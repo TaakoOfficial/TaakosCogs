@@ -10,30 +10,13 @@ from datetime import datetime, timezone
 import discord
 from redbot.core import commands
 
+from .dashboard_kit import DashboardKit, dashboard_page
+
 log = logging.getLogger("red.taakoscogs.giveaway.dashboard")
 
 
-def dashboard_page(*args, **kwargs):
-    """Dashboard page decorator compatible with Red-Web-Dashboard."""
-
-    def decorator(func: typing.Callable):
-        func.__dashboard_decorator_params__ = (args, kwargs)
-        return func
-
-    return decorator
-
-
-class DashboardIntegration:
+class DashboardIntegration(DashboardKit):
     """Dashboard integration mixin for Giveaway."""
-
-    @commands.Cog.listener()
-    async def on_dashboard_cog_add(self, dashboard_cog: commands.Cog) -> None:
-        """Register Giveaway as a Red-Web-Dashboard third party."""
-        handler = dashboard_cog.rpc.third_parties_handler
-        try:
-            handler.add_third_party(self, overwrite=True)
-        except TypeError:
-            handler.add_third_party(self)
 
     @dashboard_page(
         name=None,
@@ -47,7 +30,7 @@ class DashboardIntegration:
         **kwargs,
     ) -> dict[str, typing.Any]:
         """Render and process the Giveaway dashboard page."""
-        member, can_manage = await self._dashboard_member_can_manage(user, guild)
+        member, can_manage = await self.dashboard_member_access(user, guild)
         if not can_manage:
             return {
                 "status": 1,
@@ -59,7 +42,7 @@ class DashboardIntegration:
         form_data = self._dashboard_form_data(kwargs)
 
         if kwargs.get("method", "GET") == "POST":
-            action = self._dash_value(form_data, "action")
+            action = self.dashboard_value(form_data, "action")
             try:
                 messages = await self._dashboard_handle_action(
                     guild,
@@ -91,17 +74,6 @@ class DashboardIntegration:
             },
         }
 
-    async def _dashboard_member_can_manage(
-        self,
-        user: discord.User,
-        guild: discord.Guild,
-    ) -> tuple[discord.Member | None, bool]:
-        member = guild.get_member(user.id)
-        is_owner = user.id in getattr(self.bot, "owner_ids", set())
-        is_admin = member is not None and await self.bot.is_admin(member)
-        can_manage = is_owner or is_admin or (member is not None and member.guild_permissions.manage_guild)
-        return member, can_manage
-
     def _dashboard_form_data(self, kwargs: dict[str, typing.Any]) -> typing.Any:
         data = kwargs.get("data") or {}
         if isinstance(data, dict) and ("form" in data or "json" in data):
@@ -115,11 +87,11 @@ class DashboardIntegration:
         default: str,
     ) -> str:
         form_data = self._dashboard_form_data(kwargs)
-        selected = self._dash_value(form_data, "active_tab").lower()
+        selected = self.dashboard_value(form_data, "active_tab").lower()
         valid = set(action_tabs.values()) | {default}
         if selected in valid:
             return selected
-        return action_tabs.get(self._dash_value(form_data, "action").lower(), default)
+        return action_tabs.get(self.dashboard_value(form_data, "action").lower(), default)
 
     def _dashboard_tab_button(self, name: str, label: str, active: str) -> str:
         selected = name == active
@@ -187,22 +159,6 @@ class DashboardIntegration:
         </script>
         """
 
-    def _dash_value(
-        self,
-        form_data: typing.Any,
-        key: str,
-        default: str = "",
-    ) -> str:
-        if hasattr(form_data, "get"):
-            value = form_data.get(key, default)
-        else:
-            return default
-        if isinstance(value, (list, tuple)):
-            value = value[0] if value else default
-        if value is None:
-            return default
-        return str(value)
-
     def _dash_int(
         self,
         form_data: typing.Any,
@@ -213,7 +169,7 @@ class DashboardIntegration:
         maximum: int | None = None,
         optional: bool = False,
     ) -> int | None:
-        value = self._dash_value(form_data, key).strip()
+        value = self.dashboard_value(form_data, key).strip()
         if optional and value == "":
             return None
         try:
@@ -230,19 +186,13 @@ class DashboardIntegration:
         return number
 
     def _dash_optional_id(self, form_data: typing.Any, key: str) -> int | None:
-        value = self._dash_value(form_data, key).strip()
+        value = self.dashboard_value(form_data, key).strip()
         if not value:
             return None
         try:
             return int(value)
         except (TypeError, ValueError) as exc:
             raise commands.BadArgument(f"`{key}` must be a Discord ID.") from exc
-
-    def _dash_csrf(self, kwargs: dict[str, typing.Any]) -> str:
-        csrf_token = kwargs.get("csrf_token")
-        if not isinstance(csrf_token, (tuple, list)) or len(csrf_token) != 2:
-            return ""
-        return f'<input type="hidden" name="csrf_token" value="{html.escape(str(csrf_token[1]), quote=True)}">'
 
     async def _dashboard_handle_action(
         self,
@@ -353,7 +303,7 @@ class DashboardIntegration:
             self._dash_optional_id(form_data, "start_channel_id"),
             "Choose a text channel for the giveaway.",
         )
-        duration = self._dash_value(form_data, "start_duration").strip()
+        duration = self.dashboard_value(form_data, "start_duration").strip()
         winner_count = self._dash_int(
             form_data,
             "start_winner_count",
@@ -361,7 +311,7 @@ class DashboardIntegration:
             minimum=1,
             maximum=self.MAX_WINNERS,
         )
-        prize = self._dash_value(form_data, "start_prize").strip()
+        prize = self.dashboard_value(form_data, "start_prize").strip()
         host_id = self._dash_optional_id(form_data, "start_host_id") or (member or user).id
         return await self._create_giveaway(
             guild,
@@ -383,8 +333,8 @@ class DashboardIntegration:
         current_channel = guild.get_channel(current_channel_id) if current_channel_id else None
         if current_channel_id and not isinstance(current_channel, discord.TextChannel):
             raise commands.BadArgument("Attach channel must be a text channel.")
-        reference = self._dash_value(form_data, "attach_reference").strip()
-        duration = self._dash_value(form_data, "attach_duration").strip()
+        reference = self.dashboard_value(form_data, "attach_reference").strip()
+        duration = self.dashboard_value(form_data, "attach_duration").strip()
         winner_count = self._dash_int(
             form_data,
             "attach_winner_count",
@@ -392,7 +342,7 @@ class DashboardIntegration:
             minimum=1,
             maximum=self.MAX_WINNERS,
         )
-        prize = self._dash_value(form_data, "attach_prize").strip() or None
+        prize = self.dashboard_value(form_data, "attach_prize").strip() or None
         host_id = self._dash_optional_id(form_data, "attach_host_id") or (member or user).id
         return await self._attach_giveaway(
             guild,
@@ -409,7 +359,7 @@ class DashboardIntegration:
         guild: discord.Guild,
         form_data: typing.Any,
     ) -> tuple[dict[str, typing.Any], list[discord.Member]]:
-        reference = self._dash_value(form_data, "manage_reference").strip()
+        reference = self.dashboard_value(form_data, "manage_reference").strip()
         key, _record = await self._get_record_from_reference(guild, reference)
         return await self._end_giveaway(guild, int(key))
 
@@ -418,7 +368,7 @@ class DashboardIntegration:
         guild: discord.Guild,
         form_data: typing.Any,
     ) -> dict[str, typing.Any]:
-        reference = self._dash_value(form_data, "manage_reference").strip()
+        reference = self.dashboard_value(form_data, "manage_reference").strip()
         key, _record = await self._get_record_from_reference(guild, reference)
         return await self._cancel_giveaway(guild, int(key))
 
@@ -427,7 +377,7 @@ class DashboardIntegration:
         guild: discord.Guild,
         form_data: typing.Any,
     ) -> tuple[dict[str, typing.Any], list[discord.Member]]:
-        reference = self._dash_value(form_data, "reroll_reference").strip()
+        reference = self.dashboard_value(form_data, "reroll_reference").strip()
         key, record = await self._get_record_from_reference(guild, reference)
         winner_count = self._dash_int(
             form_data,
@@ -444,7 +394,7 @@ class DashboardIntegration:
         guild: discord.Guild,
         form_data: typing.Any,
     ) -> dict[str, typing.Any]:
-        reference = self._dash_value(form_data, "refresh_reference").strip()
+        reference = self.dashboard_value(form_data, "refresh_reference").strip()
         _key, record = await self._get_record_from_reference(guild, reference)
         await self._edit_giveaway_message(guild, record)
         return record
@@ -455,7 +405,7 @@ class DashboardIntegration:
         kwargs: dict[str, typing.Any],
     ) -> str:
         giveaways = await self.config.guild(guild).giveaways()
-        csrf = self._dash_csrf(kwargs)
+        csrf = self.dashboard_csrf(kwargs)
         records = sorted(
             giveaways.values(),
             key=lambda record: float(record.get("ends_at") or 0),

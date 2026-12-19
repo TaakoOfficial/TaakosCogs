@@ -7,9 +7,11 @@ import datetime
 import html
 import logging
 import re
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any
 
 from redbot.core import commands
+
+from .dashboard_kit import DashboardKit, dashboard_page
 
 if TYPE_CHECKING:
     import discord
@@ -17,35 +19,21 @@ if TYPE_CHECKING:
 log = logging.getLogger("red.taakoscogs.yalc.dashboard")
 
 
-def dashboard_page(*args, **kwargs):
-    def decorator(func: Callable):
-        func.__dashboard_decorator_params__ = (args, kwargs)
-        return func
+class DashboardIntegration(DashboardKit):
+    dashboard_allow_guild_owner = True
 
-    return decorator
-
-
-class DashboardIntegration:
     """YALC event routing, privacy, audit, ignore, and journal controls."""
 
     def __init__(self, bot, *args, **kwargs) -> None:
         self.bot = bot
 
-    @commands.Cog.listener()
-    async def on_dashboard_cog_add(self, dashboard_cog: commands.Cog) -> None:
-        handler = dashboard_cog.rpc.third_parties_handler
-        try:
-            handler.add_third_party(self, overwrite=True)
-        except TypeError:
-            handler.add_third_party(self)
-
     @dashboard_page(name=None, description="Operate YALC's complete logging control center.", methods=("GET", "POST"))
     async def dashboard_page(self, user: discord.User, guild: discord.Guild, **kwargs: Any) -> dict[str, Any]:
-        if not await self._yd_can_manage(user, guild):
+        if not await self.dashboard_can_manage(user, guild):
             return {"status": 1, "error_title": "Insufficient Permissions", "error_message": "Manage Server is required."}
         notices = []
         if kwargs.get("method", "GET").upper() == "POST":
-            form = self._yd_form(kwargs)
+            form = self.dashboard_form(kwargs)
             try:
                 message = await self._yd_action(user, guild, form)
             except (commands.CommandError, ValueError) as error:
@@ -59,11 +47,11 @@ class DashboardIntegration:
                 notices.append({"message": message, "category": "success"})
         settings = await self.config.guild(guild).all()
         journal_stats = await self._yd_journal_stats(guild.id)
-        source = self._yd_source(user, guild, settings, journal_stats, self._yd_csrf(kwargs))
+        source = self._yd_source(user, guild, settings, journal_stats, self.dashboard_csrf(kwargs))
         return {"status": 0, "notifications": notices, "web_content": {"source": source, "expanded": True}}
 
     async def _yd_action(self, user, guild, form) -> str:
-        action = self._yd_value(form, "action")
+        action = self.dashboard_value(form, "action")
         if action == "save_core":
             await self._yd_save_core(guild, form)
             return "Core logging, audit, delivery, and journal settings saved."
@@ -113,7 +101,7 @@ class DashboardIntegration:
             deleted = await self._journal.prune(guild.id, int(retention))
             return f"Pruned {deleted:,} expired journal events."
         if action == "clear_journal":
-            if self._yd_value(form, "journal_confirmation") != "CONFIRM":
+            if self.dashboard_value(form, "journal_confirmation") != "CONFIRM":
                 raise commands.BadArgument("Type CONFIRM to permanently clear the journal.")
             if self._journal is None:
                 raise commands.BadArgument("The event journal is unavailable.")
@@ -124,7 +112,7 @@ class DashboardIntegration:
     async def _yd_save_core(self, guild, form) -> None:
         fallback_id = self._yd_channel_id(guild, form, "fallback_channel_id", optional=True)
         retention = self._yd_int(form, "log_retention_days", 1, 3650)
-        command_mode = self._yd_value(form, "command_log_mode", "all")
+        command_mode = self.dashboard_value(form, "command_log_mode", "all")
         if command_mode not in {"all", "staff", "none"}:
             raise commands.BadArgument("Choose a valid command logging mode.")
         conf = self.config.guild(guild)
@@ -154,7 +142,7 @@ class DashboardIntegration:
         for event in self.event_descriptions:
             events[event] = self._yd_checked(form, f"event__{event}")
             channels[event] = self._yd_channel_id(guild, form, f"channel__{event}", optional=True)
-            raw_color = self._yd_value(form, f"color__{event}").strip().lstrip("#")
+            raw_color = self.dashboard_value(form, f"color__{event}").strip().lstrip("#")
             if raw_color:
                 try:
                     color = int(raw_color, 16)
@@ -181,17 +169,17 @@ class DashboardIntegration:
         self._invalidate_settings_cache(guild)
 
     async def _yd_add_rule(self, user, guild, form) -> None:
-        event_type = self._yd_value(form, "rule_event")
+        event_type = self.dashboard_value(form, "rule_event")
         if event_type not in self.event_descriptions:
             raise commands.BadArgument("Choose a valid event for the ignore rule.")
         try:
-            user_id = int(self._yd_value(form, "rule_user_id"))
+            user_id = int(self.dashboard_value(form, "rule_user_id"))
         except ValueError as error:
             raise commands.BadArgument("Enter a valid Discord user ID.") from error
         if guild.get_member(user_id) is None:
             raise commands.BadArgument("That user is not currently in this server.")
         channel_id = self._yd_channel_id(guild, form, "rule_channel_id", optional=False)
-        reason = self._yd_value(form, "rule_reason").strip()[:300] or None
+        reason = self.dashboard_value(form, "rule_reason").strip()[:300] or None
         conf = self.config.guild(guild)
         async with conf.granular_ignores() as rules:
             if any(
@@ -221,7 +209,7 @@ class DashboardIntegration:
         self._invalidate_settings_cache(guild)
 
     async def _yd_test_event(self, guild, form) -> str:
-        event_type = self._yd_value(form, "test_event_type")
+        event_type = self.dashboard_value(form, "test_event_type")
         if event_type not in self.event_descriptions:
             raise commands.BadArgument("Choose a valid event to test.")
         channel = await self.get_log_channel(guild, event_type)
@@ -378,27 +366,6 @@ class DashboardIntegration:
         channels = self._yd_channel_options(guild, None, "Choose a channel…")
         return f"""<div class="card"><h3>Granular ignore rules</h3><div style="overflow:auto"><table><thead><tr><th>#</th><th>Event</th><th>User</th><th>Channel</th><th>Reason</th><th></th></tr></thead><tbody>{table_rows}</tbody></table></div><form method="POST">{csrf}<input type="hidden" name="action" value="add_rule"><div class="grid"><label>Event<select name="rule_event">{event_options}</select></label><label>User ID<input name="rule_user_id" inputmode="numeric" required></label><label>Channel<select name="rule_channel_id" required>{channels}</select></label><label>Reason<input name="rule_reason" maxlength="300"></label></div><button class="btn btn-secondary">Add Ignore Rule</button></form><hr><h3>Journal maintenance</h3><div class="actions"><form method="POST">{csrf}<input type="hidden" name="action" value="prune_journal"><button class="btn btn-secondary">Prune Journal Now</button></form><form method="POST">{csrf}<input type="hidden" name="action" value="clear_journal"><input name="journal_confirmation" placeholder="Type CONFIRM" required><button class="btn btn-danger">Clear Journal Permanently</button></form></div></div>"""
 
-    async def _yd_can_manage(self, user, guild):
-        member = guild.get_member(user.id)
-        return bool(
-            user.id in getattr(self.bot, "owner_ids", set())
-            or user.id == guild.owner_id
-            or (member and await self.bot.is_admin(member))
-            or (member and member.guild_permissions.manage_guild),
-        )
-
-    @staticmethod
-    def _yd_form(kwargs):
-        data = kwargs.get("data") or {}
-        return (data.get("form") or data.get("json") or {}) if isinstance(data, dict) else data
-
-    @staticmethod
-    def _yd_value(form, key, default=""):
-        value = form.get(key, default) if hasattr(form, "get") else default
-        if isinstance(value, (list, tuple)):
-            value = value[0] if value else default
-        return default if value is None else str(value)
-
     @classmethod
     def _yd_values(cls, form, key):
         if hasattr(form, "getlist"):
@@ -410,12 +377,12 @@ class DashboardIntegration:
 
     @classmethod
     def _yd_checked(cls, form, key):
-        return cls._yd_value(form, key).lower() in {"1", "true", "on", "yes"}
+        return cls.dashboard_value(form, key).lower() in {"1", "true", "on", "yes"}
 
     @classmethod
     def _yd_int(cls, form, key, minimum, maximum):
         try:
-            value = int(cls._yd_value(form, key))
+            value = int(cls.dashboard_value(form, key))
         except ValueError as error:
             raise commands.BadArgument(f"{key.replace('_', ' ')} must be a number.") from error
         if not minimum <= value <= maximum:
@@ -424,7 +391,7 @@ class DashboardIntegration:
 
     @classmethod
     def _yd_channel_id(cls, guild, form, key, *, optional):
-        raw = cls._yd_value(form, key).strip()
+        raw = cls.dashboard_value(form, key).strip()
         if not raw and optional:
             return None
         try:
@@ -438,7 +405,7 @@ class DashboardIntegration:
     @classmethod
     def _yd_id_lines(cls, form, key, *, maximum):
         values = []
-        for line in cls._yd_value(form, key).splitlines():
+        for line in cls.dashboard_value(form, key).splitlines():
             line = line.strip()
             if not line:
                 continue
@@ -452,7 +419,7 @@ class DashboardIntegration:
 
     @classmethod
     def _yd_text_lines(cls, form, key, maximum, max_length):
-        values = [line.strip() for line in cls._yd_value(form, key).splitlines() if line.strip()]
+        values = [line.strip() for line in cls.dashboard_value(form, key).splitlines() if line.strip()]
         if len(values) > maximum or any(len(value) > max_length for value in values):
             raise commands.BadArgument(f"{key.replace('_', ' ')} exceeds its entry or length limit.")
         return list(dict.fromkeys(values))
@@ -589,10 +556,3 @@ class DashboardIntegration:
             f'<option value="{item.id}"{" selected" if item.id in chosen else ""}>{prefix}{html.escape(item.name)}</option>'
             for item in items
         )
-
-    @staticmethod
-    def _yd_csrf(kwargs):
-        token = kwargs.get("csrf_token")
-        if not isinstance(token, (tuple, list)) or len(token) != 2:
-            return ""
-        return f'<input type="hidden" name="csrf_token" value="{html.escape(str(token[1]), quote=True)}">'

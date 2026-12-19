@@ -13,7 +13,7 @@ permission check, reading submitted form data, and the CSRF hidden input.
 from __future__ import annotations
 
 import html
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from redbot.core import commands
 
@@ -36,7 +36,16 @@ def dashboard_page(*args: Any, **kwargs: Any) -> Callable[[Callable], Callable]:
 
 
 class DashboardKit:
-    """Mixin: dashboard registration plus the helpers every settings page needs."""
+    """Mixin: dashboard registration plus the helpers every settings page needs.
+
+    A cog whose page is gated by a narrower permission than Manage Server sets
+    ``dashboard_manage_permission`` (for example ``"manage_roles"``); one that also trusts the
+    server owner sets ``dashboard_allow_guild_owner = True``. Owners of the bot and Red admins
+    always pass.
+    """
+
+    dashboard_manage_permission: ClassVar[str] = "manage_guild"
+    dashboard_allow_guild_owner: ClassVar[bool] = False
 
     @commands.Cog.listener()
     async def on_dashboard_cog_add(self, dashboard_cog: commands.Cog) -> None:
@@ -47,13 +56,18 @@ class DashboardKit:
             handler.add_third_party(self)
 
     async def dashboard_can_manage(self, user: discord.User, guild: discord.Guild) -> bool:
-        """Bot owner, a Red admin, or someone with Manage Server in this guild."""
+        """Bot owner, a Red admin, or someone holding ``dashboard_manage_permission`` here."""
         member = guild.get_member(user.id)
         return bool(
             user.id in getattr(self.bot, "owner_ids", set())  # type: ignore[attr-defined]
+            or (self.dashboard_allow_guild_owner and user.id == guild.owner_id)
             or (member and await self.bot.is_admin(member))  # type: ignore[attr-defined]
-            or (member and member.guild_permissions.manage_guild)
+            or (member and getattr(member.guild_permissions, self.dashboard_manage_permission, False))
         )
+
+    async def dashboard_member_access(self, user: discord.User, guild: discord.Guild) -> tuple[discord.Member | None, bool]:
+        """Like ``dashboard_can_manage`` but also returns the guild member (``None`` if absent)."""
+        return guild.get_member(user.id), await self.dashboard_can_manage(user, guild)
 
     @staticmethod
     def dashboard_form(kwargs: dict[str, Any]) -> Any:

@@ -2,7 +2,7 @@
     "$schema": "https://raw.githubusercontent.com/Cog-Creators/Red-DiscordBot/V3/develop/schema/red_cog.schema.json",
     "name": "commandhub",
     "author": ["Taako"],
-    "version": "1.1.0",
+    "version": "1.1.1",
     "description": "Configurable guild slash-command hubs for browsing and safely routing loaded Red commands.",
     "install_msg": "CommandHub loaded. Run `[p]commandhub suggest` for a preview built from loaded cogs, or use `[p]commandhub bootstrap utility Toolz RoleKit` to group selected cogs.",
     "short": "Group commands into interactive slash-command hubs.",

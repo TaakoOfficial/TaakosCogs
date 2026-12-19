@@ -2,7 +2,7 @@
   "$schema": "https://raw.githubusercontent.com/Cog-Creators/Red-DiscordBot/V3/develop/schema/red_cog.schema.json",
   "name": "giveaway",
   "author": ["Taako"],
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "A giveaway cog for Red-DiscordBot with timed giveaways, auto-ending, rerolls, cancellation tools, and Red-Web-Dashboard integration.",
   "install_msg": "giveaway loaded. Use `[p]giveaway start <duration> <winner_count> <prize>` to create your first giveaway, or Red-Web-Dashboard to manage giveaways visually.",
   "short": "Timed reaction-based giveaways with auto-ending, rerolls, and dashboard support.",

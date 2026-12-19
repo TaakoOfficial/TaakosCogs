@@ -10,20 +10,12 @@ import typing
 import discord
 from redbot.core import commands
 
+from .dashboard_kit import DashboardKit, dashboard_page
+
 log = logging.getLogger("red.taakoscogs.applications.dashboard")
 
 
-def dashboard_page(*args, **kwargs):
-    """Dashboard page decorator compatible with Red-Web-Dashboard."""
-
-    def decorator(func: typing.Callable):
-        func.__dashboard_decorator_params__ = (args, kwargs)
-        return func
-
-    return decorator
-
-
-class DashboardIntegration:
+class DashboardIntegration(DashboardKit):
     """Dashboard integration mixin for Applications."""
 
     ROLE_FIELD_LABELS = (
@@ -38,15 +30,6 @@ class DashboardIntegration:
         ("deny_remove", "Deny Remove Roles"),
     )
 
-    @commands.Cog.listener()
-    async def on_dashboard_cog_add(self, dashboard_cog: commands.Cog) -> None:
-        """Register Applications as a Red-Web-Dashboard third party."""
-        handler = dashboard_cog.rpc.third_parties_handler
-        try:
-            handler.add_third_party(self, overwrite=True)
-        except TypeError:
-            handler.add_third_party(self)
-
     @dashboard_page(
         name=None,
         description="Configure Applications forms, questions, panels, responses, and polls.",
@@ -59,7 +42,7 @@ class DashboardIntegration:
         **kwargs,
     ) -> dict[str, typing.Any]:
         """Render and process the Applications dashboard page."""
-        member, can_manage = await self._dashboard_member_can_manage(user, guild)
+        member, can_manage = await self.dashboard_member_access(user, guild)
         if not can_manage:
             return {
                 "status": 1,
@@ -72,7 +55,7 @@ class DashboardIntegration:
         selected_application = self._dashboard_selected_application(form_data)
 
         if kwargs.get("method", "GET") == "POST":
-            action = self._dash_value(form_data, "action")
+            action = self.dashboard_value(form_data, "action")
             try:
                 selected_application, messages = await self._dashboard_handle_action(
                     guild,
@@ -105,17 +88,6 @@ class DashboardIntegration:
             },
         }
 
-    async def _dashboard_member_can_manage(
-        self,
-        user: discord.User,
-        guild: discord.Guild,
-    ) -> tuple[discord.Member | None, bool]:
-        member = guild.get_member(user.id)
-        is_owner = user.id in getattr(self.bot, "owner_ids", set())
-        is_admin = member is not None and await self.bot.is_admin(member)
-        can_manage = is_owner or is_admin or (member is not None and member.guild_permissions.manage_guild)
-        return member, can_manage
-
     def _dashboard_form_data(self, kwargs: dict[str, typing.Any]) -> typing.Any:
         data = kwargs.get("data") or {}
         if isinstance(data, dict) and ("form" in data or "json" in data):
@@ -124,9 +96,9 @@ class DashboardIntegration:
 
     def _dashboard_active_tab(self, kwargs, action_tabs, default):
         form_data = self._dashboard_form_data(kwargs)
-        selected = self._dash_value(form_data, "active_tab").lower()
+        selected = self.dashboard_value(form_data, "active_tab").lower()
         valid = set(action_tabs.values()) | {default}
-        return selected if selected in valid else action_tabs.get(self._dash_value(form_data, "action").lower(), default)
+        return selected if selected in valid else action_tabs.get(self.dashboard_value(form_data, "action").lower(), default)
 
     def _dashboard_tab_button(self, name: str, label: str, active: str) -> str:
         selected = name == active
@@ -207,23 +179,8 @@ class DashboardIntegration:
 """
 
     def _dashboard_selected_application(self, form_data: typing.Any) -> str:
-        return (self._dash_value(form_data, "selected_application") or self._dash_value(form_data, "application_key")).strip()
-
-    def _dash_value(
-        self,
-        form_data: typing.Any,
-        key: str,
-        default: str = "",
-    ) -> str:
-        if hasattr(form_data, "get"):
-            value = form_data.get(key, default)
-        else:
-            return default
-        if isinstance(value, (list, tuple)):
-            value = value[0] if value else default
-        if value is None:
-            return default
-        return str(value)
+        selected = self.dashboard_value(form_data, "selected_application")
+        return (selected or self.dashboard_value(form_data, "application_key")).strip()
 
     def _dash_values(self, form_data: typing.Any, key: str) -> list[str]:
         if hasattr(form_data, "getlist"):
@@ -237,7 +194,7 @@ class DashboardIntegration:
 
     def _dash_bool(self, form_data: typing.Any, key: str) -> bool:
         if hasattr(form_data, "__contains__") and key in form_data:
-            value = self._dash_value(form_data, key, "1").lower()
+            value = self.dashboard_value(form_data, key, "1").lower()
             return value not in {"0", "false", "off", "no", ""}
         return False
 
@@ -251,7 +208,7 @@ class DashboardIntegration:
         maximum: int | None = None,
         optional: bool = False,
     ) -> int | None:
-        value = self._dash_value(form_data, key).strip()
+        value = self.dashboard_value(form_data, key).strip()
         if optional and value == "":
             return None
         try:
@@ -268,19 +225,13 @@ class DashboardIntegration:
         return number
 
     def _dash_optional_id(self, form_data: typing.Any, key: str) -> int | None:
-        value = self._dash_value(form_data, key).strip()
+        value = self.dashboard_value(form_data, key).strip()
         if not value:
             return None
         try:
             return int(value)
         except (TypeError, ValueError) as exc:
             raise commands.BadArgument(f"`{key}` must be a Discord ID.") from exc
-
-    def _dash_csrf(self, kwargs: dict[str, typing.Any]) -> str:
-        csrf_token = kwargs.get("csrf_token")
-        if not isinstance(csrf_token, (tuple, list)) or len(csrf_token) != 2:
-            return ""
-        return f'<input type="hidden" name="csrf_token" value="{html.escape(str(csrf_token[1]), quote=True)}">'
 
     async def _dashboard_handle_action(
         self,
@@ -421,8 +372,8 @@ class DashboardIntegration:
     ) -> str:
         from .applications import app_key
 
-        name = self._dash_value(form_data, "new_application_name").strip()
-        description = self._dash_value(form_data, "new_application_description").strip()
+        name = self.dashboard_value(form_data, "new_application_name").strip()
+        description = self.dashboard_value(form_data, "new_application_description").strip()
         if not name:
             raise commands.BadArgument("Application name cannot be empty.")
         if len(name) > 60:
@@ -477,12 +428,12 @@ class DashboardIntegration:
             raise commands.BadArgument("Choose an application to save.")
         key, app = await self._get_app(guild.id, selected_application)
 
-        name = self._dash_value(
+        name = self.dashboard_value(
             form_data,
             "application_name",
             app.get("name", key),
         ).strip()
-        description = self._dash_value(form_data, "application_description").strip()
+        description = self.dashboard_value(form_data, "application_description").strip()
         if not name:
             raise commands.BadArgument("Application display name cannot be empty.")
         if len(name) > 60:
@@ -500,19 +451,19 @@ class DashboardIntegration:
             "Choose a response channel.",
         )
         color_value = self._dashboard_parse_color(
-            self._dash_value(form_data, "color", self._color_hex(app.get("color"))),
+            self.dashboard_value(form_data, "color", self._color_hex(app.get("color"))),
         )
-        form_mode = self._dash_value(form_data, "form_mode", "dm").strip().lower()
+        form_mode = self.dashboard_value(form_data, "form_mode", "dm").strip().lower()
         if form_mode not in {"dm", "modal"}:
             raise commands.BadArgument("Form mode must be `dm` or `modal`.")
-        button_style = self._dash_value(form_data, "button_style", "green").strip().lower()
+        button_style = self.dashboard_value(form_data, "button_style", "green").strip().lower()
         if button_style not in self.VALID_BUTTON_STYLES:
             raise commands.BadArgument(
                 "Button style must be green, red, gray, or blurple.",
             )
         notify_target = self._notification_role_target(
             {
-                "notification_role_target": self._dash_value(
+                "notification_role_target": self.dashboard_value(
                     form_data,
                     "notification_role_target",
                     "channel",
@@ -537,16 +488,16 @@ class DashboardIntegration:
             "allow_multiple_pending",
         )
         app["form_mode"] = form_mode
-        app["panel_message"] = self._dash_value(form_data, "panel_message")
-        app["button_label"] = (self._dash_value(form_data, "button_label", "Apply").strip() or "Apply")[:80]
+        app["panel_message"] = self.dashboard_value(form_data, "panel_message")
+        app["button_label"] = (self.dashboard_value(form_data, "button_label", "Apply").strip() or "Apply")[:80]
         app["button_style"] = button_style
-        app["button_emoji"] = self._dash_value(form_data, "button_emoji").strip() or None
+        app["button_emoji"] = self.dashboard_value(form_data, "button_emoji").strip() or None
         app["thread_enabled"] = self._dash_bool(form_data, "thread_enabled")
         app["thread_name"] = (
-            self._dash_value(form_data, "thread_name", "{application} - {user}").strip() or "{application} - {user}"
+            self.dashboard_value(form_data, "thread_name", "{application} - {user}").strip() or "{application} - {user}"
         )
         app["notification_enabled"] = self._dash_bool(form_data, "notification_enabled")
-        app["notification_message"] = self._dash_value(
+        app["notification_message"] = self.dashboard_value(
             form_data,
             "notification_message",
         )
@@ -559,9 +510,9 @@ class DashboardIntegration:
             self._dash_values(form_data, "notification_role_ids"),
         )
         app["notification_role_target"] = notify_target
-        app["completion_message"] = self._dash_value(form_data, "completion_message")
-        app["accept_message"] = self._dash_value(form_data, "accept_message")
-        app["deny_message"] = self._dash_value(form_data, "deny_message")
+        app["completion_message"] = self.dashboard_value(form_data, "completion_message")
+        app["accept_message"] = self.dashboard_value(form_data, "accept_message")
+        app["deny_message"] = self.dashboard_value(form_data, "deny_message")
         app["voting"] = {
             "enabled": self._dash_bool(form_data, "voting_enabled"),
             "threshold": self._dash_int(
@@ -604,7 +555,7 @@ class DashboardIntegration:
                 "Choose an application before adding a question.",
             )
         key, app = await self._get_app(guild.id, selected_application)
-        question_type = self._dash_value(form_data, "add_question_type", "text").lower()
+        question_type = self.dashboard_value(form_data, "add_question_type", "text").lower()
         if question_type not in self.VALID_QUESTION_TYPES:
             raise commands.BadArgument(
                 "Question type must be text, boolean, choice, or attachment.",
@@ -615,7 +566,7 @@ class DashboardIntegration:
                 f"Applications can have at most {self.MAX_QUESTIONS} questions.",
             )
 
-        text = self._dash_value(form_data, "add_question_text").strip()
+        text = self.dashboard_value(form_data, "add_question_text").strip()
         if not text:
             raise commands.BadArgument("Question text cannot be empty.")
         if app.get("form_mode", "dm") == "modal":
@@ -632,7 +583,7 @@ class DashboardIntegration:
         parsed_choices: list[str] = []
         if question_type == "choice":
             choice_values = parse_csv_values(
-                self._dash_value(form_data, "add_question_choices"),
+                self.dashboard_value(form_data, "add_question_choices"),
             )
             if not choice_values:
                 raise commands.BadArgument(
@@ -700,7 +651,7 @@ class DashboardIntegration:
             self._dash_optional_id(form_data, "panel_channel_id"),
             "Choose a text channel for the panel.",
         )
-        mode = self._dash_value(form_data, "panel_mode", "buttons").strip().lower()
+        mode = self.dashboard_value(form_data, "panel_mode", "buttons").strip().lower()
         if mode not in {"buttons", "select"}:
             raise commands.BadArgument("Panel mode must be `buttons` or `select`.")
 
@@ -719,8 +670,8 @@ class DashboardIntegration:
         if len(selected_apps) > 25:
             raise commands.BadArgument("A panel can contain at most 25 applications.")
 
-        title = self._dash_value(form_data, "panel_title", "Applications").strip() or "Applications"
-        description = self._dash_value(form_data, "panel_description").strip()
+        title = self.dashboard_value(form_data, "panel_title", "Applications").strip() or "Applications"
+        description = self.dashboard_value(form_data, "panel_description").strip()
         if not description:
             if len(selected_apps) > 1:
                 description = "Choose an application below."
@@ -767,8 +718,8 @@ class DashboardIntegration:
     ) -> None:
         message = await self._dashboard_fetch_message(
             guild,
-            self._dash_value(form_data, "clear_panel_channel_id"),
-            self._dash_value(form_data, "clear_panel_message_id"),
+            self.dashboard_value(form_data, "clear_panel_channel_id"),
+            self.dashboard_value(form_data, "clear_panel_message_id"),
         )
         async with self.config.guild(guild).panels() as panels:
             tracked = panels.pop(str(message.id), None) is not None
@@ -797,13 +748,13 @@ class DashboardIntegration:
             raise commands.BadArgument(
                 "Choose an application before reviewing a response.",
             )
-        response_id = self._dash_value(form_data, "response_id").strip()
+        response_id = self.dashboard_value(form_data, "response_id").strip()
         if not response_id:
             raise commands.BadArgument("Choose a response to review.")
-        decision = self._dash_value(form_data, "response_decision").strip().lower()
+        decision = self.dashboard_value(form_data, "response_decision").strip().lower()
         if decision not in {"accepted", "denied"}:
             raise commands.BadArgument("Response decision must be accepted or denied.")
-        reason = self._dash_value(form_data, "response_reason").strip()
+        reason = self.dashboard_value(form_data, "response_reason").strip()
 
         key, app = await self._get_app(guild.id, selected_application)
         response = self._find_response(app, response_id)
@@ -873,10 +824,10 @@ class DashboardIntegration:
             self._dash_optional_id(form_data, "poll_channel_id"),
             "Choose a text channel for the poll.",
         )
-        question = self._dash_value(form_data, "poll_question").strip()
+        question = self.dashboard_value(form_data, "poll_question").strip()
         if not question:
             raise commands.BadArgument("Poll question cannot be empty.")
-        options = parse_csv_values(self._dash_value(form_data, "poll_options"))
+        options = parse_csv_values(self.dashboard_value(form_data, "poll_options"))
         if len(options) < 2:
             raise commands.BadArgument("Polls need at least two options.")
         if len(options) > 25:
@@ -909,7 +860,7 @@ class DashboardIntegration:
     ) -> str:
         from .applications import PollView
 
-        poll_id = self._dash_value(form_data, "poll_id").strip()
+        poll_id = self.dashboard_value(form_data, "poll_id").strip()
         if not poll_id:
             raise commands.BadArgument("Choose a poll to close.")
         async with self.config.guild(guild).polls() as polls:
@@ -970,7 +921,7 @@ class DashboardIntegration:
                 "",
             )
         app = apps.get(selected_application)
-        csrf = self._dash_csrf(kwargs)
+        csrf = self.dashboard_csrf(kwargs)
 
         total_responses = sum(len(app_data.get("responses", [])) for app_data in apps.values())
         pending_responses = sum(

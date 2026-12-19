@@ -2,7 +2,7 @@
   "$schema": "https://raw.githubusercontent.com/Cog-Creators/Red-DiscordBot/V3/develop/schema/red_cog.schema.json",
   "name": "invitetracker",
   "author": ["Taako"],
-  "version": "1.2.1",
+  "version": "1.3.1",
   "description": "A Red DiscordBot cog that tracks invite usage, join sources, fake joins, leavers, invite leaderboards, CSV exports, and dashboard management.",
   "install_msg": "invitetracker loaded. Use `[p]invitetracker setup [#channel]` to start tracking joins.",
   "short": "Invite tracking, join sources, fake joins, leavers, and leaderboards.",

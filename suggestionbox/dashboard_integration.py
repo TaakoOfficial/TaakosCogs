@@ -10,30 +10,13 @@ import typing
 import discord
 from redbot.core import commands
 
+from .dashboard_kit import DashboardKit, dashboard_page
+
 log = logging.getLogger("red.taakoscogs.suggestionbox.dashboard")
 
 
-def dashboard_page(*args, **kwargs):
-    """Dashboard page decorator compatible with Red-Web-Dashboard."""
-
-    def decorator(func: typing.Callable):
-        func.__dashboard_decorator_params__ = (args, kwargs)
-        return func
-
-    return decorator
-
-
-class DashboardIntegration:
+class DashboardIntegration(DashboardKit):
     """Dashboard integration mixin for SuggestionBox."""
-
-    @commands.Cog.listener()
-    async def on_dashboard_cog_add(self, dashboard_cog: commands.Cog) -> None:
-        """Register SuggestionBox as a Red-Web-Dashboard third party."""
-        handler = dashboard_cog.rpc.third_parties_handler
-        try:
-            handler.add_third_party(self, overwrite=True)
-        except TypeError:
-            handler.add_third_party(self)
 
     @dashboard_page(
         name=None,
@@ -47,7 +30,7 @@ class DashboardIntegration:
         **kwargs,
     ) -> dict[str, typing.Any]:
         """Render and process the SuggestionBox dashboard page."""
-        member, can_manage = await self._dashboard_member_can_manage(user, guild)
+        member, can_manage = await self.dashboard_member_access(user, guild)
         if not can_manage:
             return {
                 "status": 1,
@@ -59,7 +42,7 @@ class DashboardIntegration:
         form_data = self._dashboard_form_data(kwargs)
 
         if kwargs.get("method", "GET") == "POST":
-            action = self._dash_value(form_data, "action")
+            action = self.dashboard_value(form_data, "action")
             try:
                 messages = await self._dashboard_handle_action(
                     guild,
@@ -91,17 +74,6 @@ class DashboardIntegration:
             },
         }
 
-    async def _dashboard_member_can_manage(
-        self,
-        user: discord.User,
-        guild: discord.Guild,
-    ) -> tuple[discord.Member | None, bool]:
-        member = guild.get_member(user.id)
-        is_owner = user.id in getattr(self.bot, "owner_ids", set())
-        is_admin = member is not None and await self.bot.is_admin(member)
-        can_manage = is_owner or is_admin or (member is not None and member.guild_permissions.manage_guild)
-        return member, can_manage
-
     def _dashboard_form_data(self, kwargs: dict[str, typing.Any]) -> typing.Any:
         data = kwargs.get("data") or {}
         if isinstance(data, dict) and ("form" in data or "json" in data):
@@ -110,9 +82,9 @@ class DashboardIntegration:
 
     def _dashboard_active_tab(self, kwargs, action_tabs, default):
         form_data = self._dashboard_form_data(kwargs)
-        selected = self._dash_value(form_data, "active_tab").lower()
+        selected = self.dashboard_value(form_data, "active_tab").lower()
         valid = set(action_tabs.values()) | {default}
-        return selected if selected in valid else action_tabs.get(self._dash_value(form_data, "action").lower(), default)
+        return selected if selected in valid else action_tabs.get(self.dashboard_value(form_data, "action").lower(), default)
 
     def _dashboard_tab_button(self, name: str, label: str, active: str) -> str:
         selected = name == active
@@ -192,25 +164,9 @@ class DashboardIntegration:
 </script>
 """
 
-    def _dash_value(
-        self,
-        form_data: typing.Any,
-        key: str,
-        default: str = "",
-    ) -> str:
-        if hasattr(form_data, "get"):
-            value = form_data.get(key, default)
-        else:
-            return default
-        if isinstance(value, (list, tuple)):
-            value = value[0] if value else default
-        if value is None:
-            return default
-        return str(value)
-
     def _dash_bool(self, form_data: typing.Any, key: str) -> bool:
         if hasattr(form_data, "__contains__") and key in form_data:
-            value = self._dash_value(form_data, key, "1").lower()
+            value = self.dashboard_value(form_data, key, "1").lower()
             return value not in {"0", "false", "off", "no", ""}
         return False
 
@@ -224,7 +180,7 @@ class DashboardIntegration:
         maximum: int | None = None,
         optional: bool = False,
     ) -> int | None:
-        value = self._dash_value(form_data, key).strip()
+        value = self.dashboard_value(form_data, key).strip()
         if optional and value == "":
             return None
         try:
@@ -241,19 +197,13 @@ class DashboardIntegration:
         return number
 
     def _dash_optional_id(self, form_data: typing.Any, key: str) -> int | None:
-        value = self._dash_value(form_data, key).strip()
+        value = self.dashboard_value(form_data, key).strip()
         if not value:
             return None
         try:
             return int(value)
         except (TypeError, ValueError) as exc:
             raise commands.BadArgument(f"`{key}` must be a Discord ID.") from exc
-
-    def _dash_csrf(self, kwargs: dict[str, typing.Any]) -> str:
-        csrf_token = kwargs.get("csrf_token")
-        if not isinstance(csrf_token, (tuple, list)) or len(csrf_token) != 2:
-            return ""
-        return f'<input type="hidden" name="csrf_token" value="{html.escape(str(csrf_token[1]), quote=True)}">'
 
     async def _dashboard_handle_action(
         self,
@@ -391,7 +341,7 @@ class DashboardIntegration:
             )
 
         color_value = self._dashboard_parse_color(
-            self._dash_value(form_data, "embed_color"),
+            self.dashboard_value(form_data, "embed_color"),
         )
         next_id = self._dash_int(form_data, "next_id", default=1, minimum=1)
 
@@ -423,7 +373,7 @@ class DashboardIntegration:
         user: discord.User,
         form_data: typing.Any,
     ) -> tuple[dict[str, typing.Any], discord.Message]:
-        text = self._dash_value(form_data, "suggestion_text").strip()
+        text = self.dashboard_value(form_data, "suggestion_text").strip()
         if not text:
             raise commands.BadArgument("Suggestion text cannot be empty.")
         author_id = self._dash_optional_id(form_data, "suggestion_author_id")
@@ -441,9 +391,9 @@ class DashboardIntegration:
     ) -> tuple[int, str]:
         suggestion_id = self._dash_int(form_data, "status_suggestion_id", minimum=1)
         status = self._normalise_status(
-            self._dash_value(form_data, "suggestion_status", "open"),
+            self.dashboard_value(form_data, "suggestion_status", "open"),
         )
-        reason_text = self._dash_value(form_data, "status_reason").strip()
+        reason_text = self.dashboard_value(form_data, "status_reason").strip()
         reason = self._clean_text(reason_text, self.MAX_REASON_LENGTH) if reason_text else None
         actor = member or user
 
@@ -484,7 +434,7 @@ class DashboardIntegration:
     ) -> int:
         suggestion_id = self._dash_int(form_data, "comment_suggestion_id", minimum=1)
         comment = self._clean_text(
-            self._dash_value(form_data, "staff_comment"),
+            self.dashboard_value(form_data, "staff_comment"),
             self.MAX_COMMENT_LENGTH,
         )
 
@@ -566,7 +516,7 @@ class DashboardIntegration:
         form_data: typing.Any,
     ) -> int:
         suggestion_id = self._dash_int(form_data, "delete_suggestion_id", minimum=1)
-        reason_text = self._dash_value(form_data, "delete_reason").strip()
+        reason_text = self.dashboard_value(form_data, "delete_reason").strip()
         reason = self._clean_text(reason_text, self.MAX_REASON_LENGTH) if reason_text else None
         async with self._guild_lock(guild.id), self.config.guild(guild).suggestions() as suggestions:
             key = self._suggestion_key(suggestion_id)
@@ -597,7 +547,7 @@ class DashboardIntegration:
         guild: discord.Guild,
         form_data: typing.Any,
     ) -> None:
-        if self._dash_value(form_data, "reset_confirmation").strip().lower() != "confirm":
+        if self.dashboard_value(form_data, "reset_confirmation").strip().lower() != "confirm":
             raise commands.BadArgument(
                 "Type `confirm` before resetting suggestion records.",
             )
@@ -611,7 +561,7 @@ class DashboardIntegration:
     ) -> str:
         settings = await self.config.guild(guild).all()
         suggestions = settings.get("suggestions") or {}
-        csrf = self._dash_csrf(kwargs)
+        csrf = self.dashboard_csrf(kwargs)
 
         counts = dict.fromkeys(self.VALID_STATUSES, 0)
         for record in suggestions.values():

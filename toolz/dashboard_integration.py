@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import html
 import logging
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any
 
 from redbot.core import commands
+
+from .dashboard_kit import DashboardKit, dashboard_page
 
 if TYPE_CHECKING:
     import discord
@@ -15,34 +17,20 @@ if TYPE_CHECKING:
 log = logging.getLogger("red.taakoscogs.toolz.dashboard")
 
 
-def dashboard_page(*args, **kwargs):
-    def decorator(func: Callable):
-        func.__dashboard_decorator_params__ = (args, kwargs)
-        return func
+class DashboardIntegration(DashboardKit):
+    dashboard_manage_permission = "manage_roles"
 
-    return decorator
-
-
-class DashboardIntegration:
     """Role-triggered message editor and server utility overview."""
-
-    @commands.Cog.listener()
-    async def on_dashboard_cog_add(self, dashboard_cog: commands.Cog) -> None:
-        handler = dashboard_cog.rpc.third_parties_handler
-        try:
-            handler.add_third_party(self, overwrite=True)
-        except TypeError:
-            handler.add_third_party(self)
 
     @dashboard_page(name=None, description="Create and manage role-triggered messages.", methods=("GET", "POST"))
     async def dashboard_page(self, user: discord.User, guild: discord.Guild, **kwargs: Any):
-        if not await self._toolz_can_manage(user, guild):
+        if not await self.dashboard_can_manage(user, guild):
             return {"status": 1, "error_title": "Insufficient Permissions", "error_message": "Manage Roles is required."}
         notices = []
-        selected = self._toolz_value(self._toolz_form(kwargs), "role_id")
+        selected = self.dashboard_value(self.dashboard_form(kwargs), "role_id")
         if kwargs.get("method", "GET").upper() == "POST":
-            form = self._toolz_form(kwargs)
-            action = self._toolz_value(form, "action", "save")
+            form = self.dashboard_form(kwargs)
+            action = self.dashboard_value(form, "action", "save")
             try:
                 if action == "load":
                     selected = str(self._toolz_role(guild, form).id)
@@ -70,23 +58,26 @@ class DashboardIntegration:
         return {
             "status": 0,
             "notifications": notices,
-            "web_content": {"source": self._toolz_source(guild, entries, selected, self._toolz_csrf(kwargs)), "expanded": True},
+            "web_content": {
+                "source": self._toolz_source(guild, entries, selected, self.dashboard_csrf(kwargs)),
+                "expanded": True,
+            },
         }
 
     async def _toolz_save(self, guild, form):
         role = self._toolz_role(guild, form)
         key = str(role.id)
-        action = self._toolz_value(form, "action", "save")
+        action = self.dashboard_value(form, "action", "save")
         async with self.config.guild(guild).role_messages() as entries:
             if action == "delete":
                 if entries.pop(key, None) is None:
                     raise commands.BadArgument("That role has no configured messages.")
                 return ""
             channel = self._toolz_channel(guild, form)
-            mode = self._toolz_value(form, "mode", "all").lower()
+            mode = self.dashboard_value(form, "mode", "all").lower()
             if mode not in {"all", "random"}:
                 raise commands.BadArgument("Delivery mode must be all or random.")
-            messages = [line.strip() for line in self._toolz_value(form, "messages").splitlines() if line.strip()]
+            messages = [line.strip() for line in self.dashboard_value(form, "messages").splitlines() if line.strip()]
             if not 1 <= len(messages) <= 10:
                 raise commands.BadArgument("Add 1–10 message templates, one per line.")
             if any(len(message) > 1800 for message in messages):
@@ -128,34 +119,14 @@ class DashboardIntegration:
 </style><h2>Toolz Role Messages</h2><p>Welcome members when roles are assigned in <strong>{html.escape(guild.name)}</strong>.</p><div class="card"><h3>Configured roles</h3><div style="overflow:auto"><table><thead><tr><th>Role</th><th>Channel</th><th>Messages</th><th>Mode</th><th>Status</th></tr></thead><tbody>{rows}</tbody></table></div></div>
 <form method="POST" class="card">{csrf}<h3>Add or edit a role</h3><p>Choose a role and load it before editing an existing configuration.</p><div class="grid"><label>Role<select name="role_id" required>{role_options}</select></label><label>Destination channel<select name="channel_id" required>{channel_options}</select></label><label>Delivery mode<select name="mode"><option value="all"{all_selected}>Post every message</option><option value="random"{random_selected}>Post one at random</option></select></label><label class="check"><input type="checkbox" name="enabled"{enabled}> Enabled</label></div><label>Message templates <small>One message per line; up to 10. Placeholders: {{user}}, {{username}}, {{display_name}}, {{role}}, {{role_name}}, {{server}}.</small><textarea name="messages" maxlength="18010">{messages}</textarea></label><div class="actions"><button class="btn btn-secondary" name="action" value="load" formnovalidate>Load This Role</button><button class="btn btn-primary" name="action" value="save">Save Role Messages</button><button class="btn btn-danger" name="action" value="delete" formnovalidate>Delete This Role</button></div></form></section>"""
 
-    async def _toolz_can_manage(self, user, guild):
-        member = guild.get_member(user.id)
-        return bool(
-            user.id in getattr(self.bot, "owner_ids", set())
-            or (member and await self.bot.is_admin(member))
-            or (member and member.guild_permissions.manage_roles),
-        )
-
-    @staticmethod
-    def _toolz_form(kwargs):
-        data = kwargs.get("data") or {}
-        return (data.get("form") or data.get("json") or {}) if isinstance(data, dict) else data
-
-    @staticmethod
-    def _toolz_value(form, key, default=""):
-        value = form.get(key, default) if hasattr(form, "get") else default
-        if isinstance(value, (list, tuple)):
-            value = value[0] if value else default
-        return default if value is None else str(value)
-
     @classmethod
     def _toolz_checked(cls, form, key):
-        return cls._toolz_value(form, key).lower() in {"1", "true", "on", "yes"}
+        return cls.dashboard_value(form, key).lower() in {"1", "true", "on", "yes"}
 
     @classmethod
     def _toolz_role(cls, guild, form):
         try:
-            role = guild.get_role(int(cls._toolz_value(form, "role_id")))
+            role = guild.get_role(int(cls.dashboard_value(form, "role_id")))
         except ValueError as error:
             raise commands.BadArgument("Choose a valid role.") from error
         if role is None or role.is_default():
@@ -165,16 +136,9 @@ class DashboardIntegration:
     @classmethod
     def _toolz_channel(cls, guild, form):
         try:
-            channel = guild.get_channel(int(cls._toolz_value(form, "channel_id")))
+            channel = guild.get_channel(int(cls.dashboard_value(form, "channel_id")))
         except ValueError as error:
             raise commands.BadArgument("Choose a valid text channel.") from error
         if channel not in guild.text_channels:
             raise commands.BadArgument("Choose a valid text channel.")
         return channel
-
-    @staticmethod
-    def _toolz_csrf(kwargs):
-        token = kwargs.get("csrf_token")
-        if not isinstance(token, (tuple, list)) or len(token) != 2:
-            return ""
-        return f'<input type="hidden" name="csrf_token" value="{html.escape(str(token[1]), quote=True)}">'

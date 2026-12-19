@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.2
+
+- Internal: the dashboard page uses the shared dashboard helpers (permission check, form, value and CSRF handling) instead of its own copy. No visible change.
+
 ## 1.2.1
 
 - Fixed: reminders no longer overwrite decisions edited while the reminder was sending (only the reminded decisions are stamped), and one guild's error no longer stops reminders for the rest.

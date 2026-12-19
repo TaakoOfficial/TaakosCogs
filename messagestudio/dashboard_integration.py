@@ -6,38 +6,19 @@ import html
 import json
 import logging
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 from urllib.parse import urlparse
 
 import discord
-from redbot.core import commands
 
 from .components import ComponentsV2Error, load_payload
+from .dashboard_kit import DashboardKit, dashboard_page
 
 log = logging.getLogger("red.taakoscogs.messagestudio.dashboard")
 
 
-def dashboard_page(*args, **kwargs):
-    """Mark a callback as a Red-Web-Dashboard third-party page."""
-
-    def decorator(func: Callable):
-        func.__dashboard_decorator_params__ = (args, kwargs)
-        return func
-
-    return decorator
-
-
-class DashboardIntegration:
+class DashboardIntegration(DashboardKit):
     """Dashboard integration mixin for the standalone visual builder."""
-
-    @commands.Cog.listener()
-    async def on_dashboard_cog_add(self, dashboard_cog: commands.Cog) -> None:
-        """Register this cog with Red-Web-Dashboard."""
-        handler = dashboard_cog.rpc.third_parties_handler
-        try:
-            handler.add_third_party(self, overwrite=True)
-        except TypeError:
-            handler.add_third_party(self)
 
     @dashboard_page(
         name=None,
@@ -86,21 +67,21 @@ class DashboardIntegration:
 
         notifications: list[dict[str, str]] = []
         form = self._dashboard_form(kwargs)
-        payload_text = self._dashboard_value(form, "payload") or self._example_payload()
-        selected_channel = self._dashboard_value(form, "channel_id")
+        payload_text = self.dashboard_value(form, "payload") or self._example_payload()
+        selected_channel = self.dashboard_value(form, "channel_id")
 
         if kwargs.get("method", "GET") == "POST":
-            action = self._dashboard_value(form, "dashboard_action", "send")
+            action = self.dashboard_value(form, "dashboard_action", "send")
             if action == "asset_lookup":
                 return await self._dashboard_asset_lookup(guild, form)
             try:
                 payload = load_payload(payload_text, "json")
                 send_kwargs = self._send_kwargs(payload)
                 if action == "store":
-                    name = self._dashboard_value(form, "store_name").strip()
+                    name = self.dashboard_value(form, "store_name").strip()
                     if not name or len(name) > 100:
                         raise ComponentsV2Error("Saved-message names must contain 1 to 100 characters.")
-                    locked = self._dashboard_value(form, "store_locked").lower() in {
+                    locked = self.dashboard_value(form, "store_locked").lower() in {
                         "1",
                         "true",
                         "on",
@@ -129,7 +110,7 @@ class DashboardIntegration:
                         raise ComponentsV2Error("The bot cannot send messages in that channel.")
                     component_actions = await self._prepare_actions(payload, guild, member or user)
                     allowed_mentions = self._dashboard_allowed_mentions(form)
-                    delivery_mode = self._dashboard_value(form, "delivery_mode", "bot")
+                    delivery_mode = self.dashboard_value(form, "delivery_mode", "bot")
                     if delivery_mode == "webhook":
                         if not isinstance(channel, discord.TextChannel):
                             raise ComponentsV2Error("Webhook delivery requires a standard text channel.")
@@ -141,8 +122,8 @@ class DashboardIntegration:
                             raise ComponentsV2Error("You need Manage Webhooks in that channel.")
                         if guild.me is None or not channel.permissions_for(guild.me).manage_webhooks:
                             raise ComponentsV2Error("The bot needs Manage Webhooks in that channel.")
-                        username = self._dashboard_value(form, "webhook_username", "MessageStudio").strip()
-                        avatar_url = self._dashboard_value(form, "webhook_avatar_url").strip()
+                        username = self.dashboard_value(form, "webhook_username", "MessageStudio").strip()
+                        avatar_url = self.dashboard_value(form, "webhook_avatar_url").strip()
                         if not 1 <= len(username) <= 80:
                             raise ComponentsV2Error("Webhook usernames must contain 1 to 80 characters.")
                         if avatar_url and urlparse(avatar_url).scheme not in {"http", "https"}:
@@ -191,7 +172,7 @@ class DashboardIntegration:
                 notifications.append(
                     {"message": f"Could not {operation} the message: {error}", "category": "danger"},
                 )
-            if self._dashboard_value(form, "dashboard_ajax") == "1":
+            if self.dashboard_value(form, "dashboard_ajax") == "1":
                 notification = notifications[-1]
                 return {
                     "status": 0,
@@ -199,12 +180,12 @@ class DashboardIntegration:
                         "ok": notification["category"] == "success",
                         "message": notification["message"],
                         "action": action,
-                        "name": self._dashboard_value(form, "store_name").strip(),
+                        "name": self.dashboard_value(form, "store_name").strip(),
                     },
                 }
 
         source = self._load_editor(
-            csrf=self._dashboard_csrf(kwargs),
+            csrf=self.dashboard_csrf(kwargs),
             payload=payload_text,
             channel_options=self._channel_options(guild, selected_channel),
             guild_name=guild.name,
@@ -235,21 +216,6 @@ class DashboardIntegration:
         return data
 
     @staticmethod
-    def _dashboard_value(form: Any, key: str, default: str = "") -> str:
-        value = form.get(key, default) if hasattr(form, "get") else default
-        if isinstance(value, (list, tuple)):
-            value = value[0] if value else default
-        return default if value is None else str(value)
-
-    @staticmethod
-    def _dashboard_csrf(kwargs: dict[str, Any]) -> str:
-        token = kwargs.get("csrf_token")
-        if not isinstance(token, (tuple, list)) or len(token) != 2:
-            return ""
-        value = html.escape(str(token[1]), quote=True)
-        return f'<input type="hidden" name="csrf_token" value="{value}">'
-
-    @staticmethod
     def _channel_options(guild: discord.Guild, selected_channel: str) -> str:
         options = []
         for channel in guild.channels:
@@ -266,7 +232,7 @@ class DashboardIntegration:
     @classmethod
     def _dashboard_allowed_mentions(cls, form: Any) -> discord.AllowedMentions:
         """Build the explicit mention policy selected in the dashboard."""
-        mode = cls._dashboard_value(form, "mention_mode", "users_roles")
+        mode = cls.dashboard_value(form, "mention_mode", "users_roles")
         if mode == "users_roles":
             return discord.AllowedMentions(
                 everyone=False,
@@ -307,7 +273,7 @@ class DashboardIntegration:
 
     async def _dashboard_asset_lookup(self, guild: discord.Guild, form: Any) -> dict[str, Any]:
         """Return public Discord profile assets for the dashboard asset toolbox."""
-        raw_user_id = self._dashboard_value(form, "asset_user_id").strip()
+        raw_user_id = self.dashboard_value(form, "asset_user_id").strip()
         if not raw_user_id.isdigit() or not 17 <= len(raw_user_id) <= 20:
             return {
                 "status": 0,

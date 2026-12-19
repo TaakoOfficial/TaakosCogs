@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.1
+
+- Internal: the dashboard page uses the shared dashboard helpers (permission check, form, value and CSRF handling) instead of its own copy. No visible change.
+
 ## 1.4.0 - 2026-07-16
 
 - Reorganized the dashboard into responsive panel creation and configured-panel tabs that remain selected after form submissions.

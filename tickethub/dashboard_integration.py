@@ -9,30 +9,13 @@ import typing
 import discord
 from redbot.core import commands
 
+from .dashboard_kit import DashboardKit, dashboard_page
+
 log = logging.getLogger("red.taakoscogs.tickethub.dashboard")
 
 
-def dashboard_page(*args, **kwargs):
-    """Dashboard page decorator compatible with Red-Web-Dashboard."""
-
-    def decorator(func: typing.Callable):
-        func.__dashboard_decorator_params__ = (args, kwargs)
-        return func
-
-    return decorator
-
-
-class DashboardIntegration:
+class DashboardIntegration(DashboardKit):
     """Dashboard integration mixin for TicketHub."""
-
-    @commands.Cog.listener()
-    async def on_dashboard_cog_add(self, dashboard_cog: commands.Cog) -> None:
-        """Register TicketHub as a Red-Web-Dashboard third party."""
-        handler = dashboard_cog.rpc.third_parties_handler
-        try:
-            handler.add_third_party(self, overwrite=True)
-        except TypeError:
-            handler.add_third_party(self)
 
     @dashboard_page(
         name=None,
@@ -46,7 +29,7 @@ class DashboardIntegration:
         **kwargs,
     ) -> dict[str, typing.Any]:
         """Render and process the TicketHub dashboard page."""
-        member, can_manage = await self._dashboard_member_can_manage(user, guild)
+        member, can_manage = await self.dashboard_member_access(user, guild)
         if not can_manage:
             return {
                 "status": 1,
@@ -56,16 +39,16 @@ class DashboardIntegration:
 
         notifications = []
         form_data = self._dashboard_form_data(kwargs)
-        selected_profile = self._dash_value(
+        selected_profile = self.dashboard_value(
             form_data,
             "selected_profile",
-        ) or self._dash_value(
+        ) or self.dashboard_value(
             form_data,
             "profile_name",
         )
 
         if kwargs.get("method", "GET") == "POST":
-            action = self._dash_value(form_data, "action")
+            action = self.dashboard_value(form_data, "action")
             try:
                 selected_profile, messages = await self._dashboard_handle_action(
                     guild,
@@ -97,17 +80,6 @@ class DashboardIntegration:
             },
         }
 
-    async def _dashboard_member_can_manage(
-        self,
-        user: discord.User,
-        guild: discord.Guild,
-    ) -> tuple[discord.Member | None, bool]:
-        member = guild.get_member(user.id)
-        is_owner = user.id in getattr(self.bot, "owner_ids", set())
-        is_admin = member is not None and await self.bot.is_admin(member)
-        can_manage = is_owner or is_admin or (member is not None and member.guild_permissions.manage_guild)
-        return member, can_manage
-
     def _dashboard_form_data(self, kwargs: dict[str, typing.Any]) -> typing.Any:
         data = kwargs.get("data") or {}
         if isinstance(data, dict) and ("form" in data or "json" in data):
@@ -116,9 +88,9 @@ class DashboardIntegration:
 
     def _dashboard_active_tab(self, kwargs, action_tabs, default):
         form_data = self._dashboard_form_data(kwargs)
-        selected = self._dash_value(form_data, "active_tab").lower()
+        selected = self.dashboard_value(form_data, "active_tab").lower()
         valid = set(action_tabs.values()) | {default}
-        return selected if selected in valid else action_tabs.get(self._dash_value(form_data, "action").lower(), default)
+        return selected if selected in valid else action_tabs.get(self.dashboard_value(form_data, "action").lower(), default)
 
     def _dashboard_tab_button(self, name: str, label: str, active: str) -> str:
         selected = name == active
@@ -335,22 +307,6 @@ class DashboardIntegration:
 </script>
 """
 
-    def _dash_value(
-        self,
-        form_data: typing.Any,
-        key: str,
-        default: str = "",
-    ) -> str:
-        if hasattr(form_data, "get"):
-            value = form_data.get(key, default)
-        else:
-            return default
-        if isinstance(value, (list, tuple)):
-            value = value[0] if value else default
-        if value is None:
-            return default
-        return str(value)
-
     def _dash_values(self, form_data: typing.Any, key: str) -> list[str]:
         if hasattr(form_data, "getlist"):
             values = form_data.getlist(key)
@@ -363,7 +319,7 @@ class DashboardIntegration:
 
     def _dash_bool(self, form_data: typing.Any, key: str) -> bool:
         if hasattr(form_data, "__contains__") and key in form_data:
-            value = self._dash_value(form_data, key, "on").lower()
+            value = self.dashboard_value(form_data, key, "on").lower()
             return value not in {"0", "false", "off", "no", ""}
         return False
 
@@ -377,7 +333,7 @@ class DashboardIntegration:
         maximum: int | None = None,
         optional: bool = False,
     ) -> int | None:
-        value = self._dash_value(form_data, key).strip()
+        value = self.dashboard_value(form_data, key).strip()
         if optional and value == "":
             return None
         try:
@@ -394,19 +350,13 @@ class DashboardIntegration:
         return number
 
     def _dash_optional_id(self, form_data: typing.Any, key: str) -> int | None:
-        value = self._dash_value(form_data, key).strip()
+        value = self.dashboard_value(form_data, key).strip()
         if not value:
             return None
         try:
             return int(value)
         except (TypeError, ValueError) as exc:
             raise commands.BadArgument(f"`{key}` must be a Discord ID.") from exc
-
-    def _dash_csrf(self, kwargs: dict[str, typing.Any]) -> str:
-        csrf_token = kwargs.get("csrf_token")
-        if not isinstance(csrf_token, (tuple, list)) or len(csrf_token) != 2:
-            return ""
-        return f'<input type="hidden" name="csrf_token" value="{html.escape(str(csrf_token[1]), quote=True)}">'
 
     async def _dashboard_handle_action(
         self,
@@ -435,7 +385,7 @@ class DashboardIntegration:
 
         elif action == "select_profile":
             selected_profile = self._clean_name(
-                self._dash_value(form_data, "selected_profile", "main"),
+                self.dashboard_value(form_data, "selected_profile", "main"),
             )
 
         elif action == "create_profile":
@@ -449,7 +399,7 @@ class DashboardIntegration:
 
         elif action == "delete_profile":
             target = self._clean_name(
-                self._dash_value(form_data, "selected_profile", "main"),
+                self.dashboard_value(form_data, "selected_profile", "main"),
             )
             await self._dashboard_delete_profile(guild, target)
             selected_profile = "main"
@@ -504,7 +454,7 @@ class DashboardIntegration:
 
         elif action == "default_reason_modal":
             selected_profile = self._clean_name(
-                self._dash_value(form_data, "selected_profile", "main"),
+                self.dashboard_value(form_data, "selected_profile", "main"),
             )
             profile = await self._ensure_profile(guild, selected_profile)
             profile["creating_modal"] = self._default_reason_modal()
@@ -515,7 +465,7 @@ class DashboardIntegration:
 
         elif action == "clear_modal":
             selected_profile = self._clean_name(
-                self._dash_value(form_data, "selected_profile", "main"),
+                self.dashboard_value(form_data, "selected_profile", "main"),
             )
             profile = await self._ensure_profile(guild, selected_profile)
             profile["creating_modal"] = None
@@ -648,13 +598,13 @@ class DashboardIntegration:
         guild: discord.Guild,
         form_data: typing.Any,
     ) -> str:
-        profile_name = self._clean_name(self._dash_value(form_data, "new_profile_name"))
+        profile_name = self._clean_name(self.dashboard_value(form_data, "new_profile_name"))
         profiles = await self._get_profiles(guild)
         if profile_name in profiles:
             raise commands.BadArgument(
                 f"A profile named `{profile_name}` already exists.",
             )
-        clone_name = self._dash_value(form_data, "clone_profile")
+        clone_name = self.dashboard_value(form_data, "clone_profile")
         profile = self._merge_profile(profiles.get(clone_name)) if clone_name in profiles else self._default_profile()
         profile["panel_channel_id"] = None
         profile["panel_message_id"] = None
@@ -710,21 +660,21 @@ class DashboardIntegration:
         form_data: typing.Any,
     ) -> str:
         profile_name = self._clean_name(
-            self._dash_value(form_data, "selected_profile", "main"),
+            self.dashboard_value(form_data, "selected_profile", "main"),
         )
         profile = await self._ensure_profile(guild, profile_name)
         old_emojis = dict(profile.get("control_emojis") or {})
         old_control_mode = profile.get("control_mode", "buttons")
         profile["form_mode"] = self._parse_interaction_mode(
-            self._dash_value(form_data, "form_mode", profile.get("form_mode", "modal")), form=True
+            self.dashboard_value(form_data, "form_mode", profile.get("form_mode", "modal")), form=True
         )
-        profile["control_mode"] = self._parse_interaction_mode(self._dash_value(form_data, "control_mode", old_control_mode))
+        profile["control_mode"] = self._parse_interaction_mode(self.dashboard_value(form_data, "control_mode", old_control_mode))
 
         profile["enabled"] = self._dash_bool(form_data, "profile_enabled")
         profile["panel_style"] = self._parse_panel_style(
-            self._dash_value(form_data, "panel_style", "button"),
+            self.dashboard_value(form_data, "panel_style", "button"),
         )
-        profile["ticket_mode"] = "thread" if self._dash_value(form_data, "ticket_mode") == "thread" else "channel"
+        profile["ticket_mode"] = "thread" if self.dashboard_value(form_data, "ticket_mode") == "thread" else "channel"
         profile["panel_channel_id"] = self._dash_optional_id(
             form_data,
             "panel_channel_id",
@@ -765,19 +715,19 @@ class DashboardIntegration:
             optional=True,
         )
         profile["channel_name"] = self._validate_channel_name_template(
-            self._dash_value(form_data, "channel_name", "ticket-{id}-{owner_name}"),
+            self.dashboard_value(form_data, "channel_name", "ticket-{id}-{owner_name}"),
         )
-        profile["panel_title"] = self._clean_modal_text(self._dash_value(form_data, "panel_title"), 256) or "Need Help?"
+        profile["panel_title"] = self._clean_modal_text(self.dashboard_value(form_data, "panel_title"), 256) or "Need Help?"
         profile["panel_message"] = (
-            self._clean_modal_text(self._dash_value(form_data, "panel_message"), 2048)
+            self._clean_modal_text(self.dashboard_value(form_data, "panel_message"), 2048)
             or "Open a ticket and staff will help you as soon as possible."
         )
         profile["welcome_message"] = self._clean_modal_text(
-            self._dash_value(form_data, "welcome_message"),
+            self.dashboard_value(form_data, "welcome_message"),
             1900,
         )
         profile["custom_message"] = self._clean_modal_text(
-            self._dash_value(form_data, "custom_message"),
+            self.dashboard_value(form_data, "custom_message"),
             1900,
         )
         profile["transcripts"] = self._dash_bool(form_data, "transcripts")
@@ -801,7 +751,7 @@ class DashboardIntegration:
             maximum=self.MAX_CLOSE_REQUEST_TIMEOUT_MINUTES,
         )
 
-        auto_delete = self._dash_value(form_data, "auto_delete_on_close_hours").strip().lower()
+        auto_delete = self.dashboard_value(form_data, "auto_delete_on_close_hours").strip().lower()
         if auto_delete in {"", "off", "none", "disabled", "disable"}:
             profile["auto_delete_on_close_hours"] = None
         else:
@@ -828,7 +778,7 @@ class DashboardIntegration:
         defaults = self._default_profile()["control_emojis"]
         configured = {}
         for action, default_emoji in defaults.items():
-            value = self._dash_value(form_data, f"emoji_{action}").strip()
+            value = self.dashboard_value(form_data, f"emoji_{action}").strip()
             if not value or value.lower() in {"default", "reset"} or value == default_emoji:
                 continue
             try:
@@ -863,7 +813,7 @@ class DashboardIntegration:
         form_data: typing.Any,
     ) -> str:
         profile_name = self._clean_name(
-            self._dash_value(form_data, "selected_profile", "main"),
+            self.dashboard_value(form_data, "selected_profile", "main"),
         )
         profile = await self._ensure_profile(guild, profile_name)
         fields = []
@@ -871,25 +821,25 @@ class DashboardIntegration:
             if not self._dash_bool(form_data, f"modal_{index}_enabled"):
                 continue
             label = self._clean_modal_text(
-                self._dash_value(form_data, f"modal_{index}_label"),
+                self.dashboard_value(form_data, f"modal_{index}_label"),
                 45,
             )
             if not label:
                 raise commands.BadArgument("Enabled modal questions need a label.")
             question_type = (
                 self._modal_type_name(
-                    self._dash_value(form_data, f"modal_{index}_type"),
+                    self.dashboard_value(form_data, f"modal_{index}_type"),
                 )
                 or "text"
             )
             choices = self._clean_modal_choices(
-                self._dash_value(form_data, f"modal_{index}_choices"),
+                self.dashboard_value(form_data, f"modal_{index}_choices"),
             )
             if question_type == "choice" and len(choices) < 2:
                 raise commands.BadArgument(
                     "Choice questions need at least two choices.",
                 )
-            style_name = self._dash_value(form_data, f"modal_{index}_style")
+            style_name = self.dashboard_value(form_data, f"modal_{index}_style")
             style = discord.TextStyle.short.value if style_name == "short" else discord.TextStyle.paragraph.value
             min_length = self._dash_int(
                 form_data,
@@ -912,11 +862,11 @@ class DashboardIntegration:
                     "style": style,
                     "required": self._dash_bool(form_data, f"modal_{index}_required"),
                     "default": self._clean_modal_text(
-                        self._dash_value(form_data, f"modal_{index}_default"),
+                        self.dashboard_value(form_data, f"modal_{index}_default"),
                         4000,
                     ),
                     "placeholder": self._clean_modal_text(
-                        self._dash_value(form_data, f"modal_{index}_placeholder"),
+                        self.dashboard_value(form_data, f"modal_{index}_placeholder"),
                         100,
                     ),
                     "min_length": min_length,
@@ -934,7 +884,7 @@ class DashboardIntegration:
         form_data: typing.Any,
     ) -> str:
         profile_name = self._clean_name(
-            self._dash_value(form_data, "selected_profile", "main"),
+            self.dashboard_value(form_data, "selected_profile", "main"),
         )
         profile = await self._ensure_profile(guild, profile_name)
         fields = list(profile.get("creating_modal") or [])
@@ -942,20 +892,20 @@ class DashboardIntegration:
             raise commands.BadArgument("A Discord modal can only have 5 questions.")
 
         label = self._clean_modal_text(
-            self._dash_value(form_data, "add_modal_label"),
+            self.dashboard_value(form_data, "add_modal_label"),
             45,
         )
         if not label:
             raise commands.BadArgument("New modal questions need a label.")
 
-        question_type = self._modal_type_name(self._dash_value(form_data, "add_modal_type")) or "text"
+        question_type = self._modal_type_name(self.dashboard_value(form_data, "add_modal_type")) or "text"
         choices = self._clean_modal_choices(
-            self._dash_value(form_data, "add_modal_choices"),
+            self.dashboard_value(form_data, "add_modal_choices"),
         )
         if question_type == "choice" and len(choices) < 2:
             raise commands.BadArgument("Choice questions need at least two choices.")
 
-        style_name = self._dash_value(form_data, "add_modal_style")
+        style_name = self.dashboard_value(form_data, "add_modal_style")
         style = discord.TextStyle.short.value if style_name == "short" else discord.TextStyle.paragraph.value
         fields.append(
             {
@@ -964,11 +914,11 @@ class DashboardIntegration:
                 "style": style,
                 "required": self._dash_bool(form_data, "add_modal_required"),
                 "default": self._clean_modal_text(
-                    self._dash_value(form_data, "add_modal_default"),
+                    self.dashboard_value(form_data, "add_modal_default"),
                     4000,
                 ),
                 "placeholder": self._clean_modal_text(
-                    self._dash_value(form_data, "add_modal_placeholder"),
+                    self.dashboard_value(form_data, "add_modal_placeholder"),
                     100,
                 ),
                 "min_length": None,
@@ -986,7 +936,7 @@ class DashboardIntegration:
         form_data: typing.Any,
     ) -> tuple[str, str]:
         profile_name = self._clean_name(
-            self._dash_value(form_data, "selected_profile", "main"),
+            self.dashboard_value(form_data, "selected_profile", "main"),
         )
         profile = await self._ensure_profile(guild, profile_name)
         fields = list(profile.get("creating_modal") or [])
@@ -1011,7 +961,7 @@ class DashboardIntegration:
         form_data: typing.Any,
     ) -> tuple[str, discord.Message]:
         profile_name = self._clean_name(
-            self._dash_value(form_data, "selected_profile", "main"),
+            self.dashboard_value(form_data, "selected_profile", "main"),
         )
         profile = await self._ensure_profile(guild, profile_name)
         channel_id = self._dash_optional_id(form_data, "post_panel_channel_id")
@@ -1019,7 +969,7 @@ class DashboardIntegration:
         if not isinstance(channel, discord.TextChannel):
             raise commands.BadArgument("Choose a text channel for the panel.")
         style = self._parse_panel_style(
-            self._dash_value(form_data, "post_panel_style", profile.get("panel_style")),
+            self.dashboard_value(form_data, "post_panel_style", profile.get("panel_style")),
         )
         message = await self._post_panel(guild, profile_name, profile, channel, style)
         await self.config.guild(guild).enabled.set(True)
@@ -1031,16 +981,16 @@ class DashboardIntegration:
         form_data: typing.Any,
     ) -> tuple[str, discord.Message]:
         profile_name = self._clean_name(
-            self._dash_value(form_data, "selected_profile", "main"),
+            self.dashboard_value(form_data, "selected_profile", "main"),
         )
         profile = await self._ensure_profile(guild, profile_name)
         message = await self._dashboard_fetch_message(
             guild,
-            self._dash_value(form_data, "attach_panel_channel_id"),
-            self._dash_value(form_data, "attach_panel_message_id"),
+            self.dashboard_value(form_data, "attach_panel_channel_id"),
+            self.dashboard_value(form_data, "attach_panel_message_id"),
         )
         style = self._parse_panel_style(
-            self._dash_value(
+            self.dashboard_value(
                 form_data,
                 "attach_panel_style",
                 profile.get("panel_style"),
@@ -1057,8 +1007,8 @@ class DashboardIntegration:
     ) -> None:
         message = await self._dashboard_fetch_message(
             guild,
-            self._dash_value(form_data, "clear_panel_channel_id"),
-            self._dash_value(form_data, "clear_panel_message_id"),
+            self.dashboard_value(form_data, "clear_panel_channel_id"),
+            self.dashboard_value(form_data, "clear_panel_message_id"),
         )
         tracked = False
         multi_panels = await self.config.guild(guild).multi_panels()
@@ -1090,8 +1040,8 @@ class DashboardIntegration:
     ) -> discord.Message:
         message = await self._dashboard_fetch_message(
             guild,
-            self._dash_value(form_data, "multi_panel_channel_id"),
-            self._dash_value(form_data, "multi_panel_message_id"),
+            self.dashboard_value(form_data, "multi_panel_channel_id"),
+            self.dashboard_value(form_data, "multi_panel_message_id"),
         )
         if guild.me is None or message.author.id != guild.me.id:
             raise commands.BadArgument(
@@ -1100,7 +1050,7 @@ class DashboardIntegration:
 
         profiles = await self._get_profiles(guild)
         options = []
-        for raw_line in self._dash_value(form_data, "multi_panel_options").splitlines():
+        for raw_line in self.dashboard_value(form_data, "multi_panel_options").splitlines():
             line = raw_line.strip()
             if not line:
                 continue
@@ -1132,11 +1082,11 @@ class DashboardIntegration:
             "channel_id": message.channel.id,
             "message_id": message.id,
             "style": self._parse_panel_style(
-                self._dash_value(form_data, "multi_panel_style", "button"),
+                self.dashboard_value(form_data, "multi_panel_style", "button"),
             ),
             "placeholder": (
                 self._clean_modal_text(
-                    self._dash_value(form_data, "multi_panel_placeholder"),
+                    self.dashboard_value(form_data, "multi_panel_placeholder"),
                     100,
                 )
                 or "Choose a ticket type..."
@@ -1158,8 +1108,8 @@ class DashboardIntegration:
     ) -> None:
         message = await self._dashboard_fetch_message(
             guild,
-            self._dash_value(form_data, "multi_panel_channel_id"),
-            self._dash_value(form_data, "multi_panel_message_id"),
+            self.dashboard_value(form_data, "multi_panel_channel_id"),
+            self.dashboard_value(form_data, "multi_panel_message_id"),
         )
         await self._clear_multi_panel(guild, message)
 
@@ -1180,11 +1130,11 @@ class DashboardIntegration:
         member: discord.Member,
         form_data: typing.Any,
     ) -> str:
-        ticket_field = "workspace_ticket_id" if self._dash_value(form_data, "workspace_ticket_id").strip() else "ticket_id"
+        ticket_field = "workspace_ticket_id" if self.dashboard_value(form_data, "workspace_ticket_id").strip() else "ticket_id"
         ticket_id = self._dash_int(form_data, ticket_field, minimum=1)
-        action = self._dash_value(form_data, "ticket_action")
+        action = self.dashboard_value(form_data, "ticket_action")
         record = await self._get_ticket_record_by_id(guild, ticket_id)
-        reason = self._dash_value(form_data, "ticket_reason").strip() or None
+        reason = self.dashboard_value(form_data, "ticket_reason").strip() or None
 
         if action == "claim":
             await self._claim_ticket(guild, record, member)
@@ -1248,7 +1198,7 @@ class DashboardIntegration:
             raise commands.CommandError(
                 "You do not have permission to reply to this ticket.",
             )
-        content = self._dash_value(form_data, "ticket_reply_content").strip()
+        content = self.dashboard_value(form_data, "ticket_reply_content").strip()
         if not content:
             raise commands.BadArgument("Write a reply before sending.")
         if len(content) > 1800:
@@ -1318,9 +1268,9 @@ class DashboardIntegration:
                 "The ticket owner must be a member of this server.",
             )
         profile_name = self._clean_name(
-            self._dash_value(form_data, "create_ticket_profile", "main"),
+            self.dashboard_value(form_data, "create_ticket_profile", "main"),
         )
-        reason = self._dash_value(form_data, "create_ticket_reason").strip() or "Created from Dashboard."
+        reason = self.dashboard_value(form_data, "create_ticket_reason").strip() or "Created from Dashboard."
         record, channel = await self._create_ticket(
             guild,
             owner,
@@ -1406,14 +1356,14 @@ class DashboardIntegration:
         if selected_profile not in profiles:
             selected_profile = "main" if "main" in profiles else next(iter(profiles), "main")
         profile = profiles[selected_profile]
-        csrf = self._dash_csrf(kwargs)
+        csrf = self.dashboard_csrf(kwargs)
 
         open_count = sum(1 for record in tickets.values() if record.get("status") == "open")
         closed_count = sum(1 for record in tickets.values() if record.get("status") == "closed")
         claimed_count = sum(1 for record in tickets.values() if record.get("status") == "open" and record.get("claimed_by"))
         form_data = self._dashboard_form_data(kwargs)
         selected_ticket_value = (
-            self._dash_value(form_data, "workspace_ticket_id").strip() or self._dash_value(form_data, "ticket_id").strip()
+            self.dashboard_value(form_data, "workspace_ticket_id").strip() or self.dashboard_value(form_data, "ticket_id").strip()
         )
         selected_ticket_id = None
         if selected_ticket_value:

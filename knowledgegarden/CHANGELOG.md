@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.2
+
+- Internal: the dashboard page uses the shared dashboard helpers (permission check, form, value and CSRF handling) instead of its own copy. No visible change.
+
 ## 1.2.1
 
 - Fixed: a failed review-queue notice is retried on the next pass instead of being suppressed for 24 hours; one guild's error no longer stops the loop.

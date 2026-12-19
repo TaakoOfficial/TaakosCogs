@@ -11,33 +11,16 @@ import typing
 
 from redbot.core import commands
 
+from .dashboard_kit import DashboardKit, dashboard_page
+
 if typing.TYPE_CHECKING:
     import discord
 
 log = logging.getLogger("red.taakoscogs.spinwheel.dashboard")
 
 
-def dashboard_page(*args, **kwargs):
-    """Dashboard page decorator compatible with Red-Web-Dashboard."""
-
-    def decorator(func: typing.Callable):
-        func.__dashboard_decorator_params__ = (args, kwargs)
-        return func
-
-    return decorator
-
-
-class DashboardIntegration:
+class DashboardIntegration(DashboardKit):
     """Standalone visual editor and spinner for SpinWheel."""
-
-    @commands.Cog.listener()
-    async def on_dashboard_cog_add(self, dashboard_cog: commands.Cog) -> None:
-        """Register SpinWheel as a Dashboard third party."""
-        handler = dashboard_cog.rpc.third_parties_handler
-        try:
-            handler.add_third_party(self, overwrite=True)
-        except TypeError:
-            handler.add_third_party(self)
 
     @dashboard_page(
         name=None,
@@ -69,7 +52,7 @@ class DashboardIntegration:
             try:
                 message, spin_result = await self._sw_handle_action(
                     guild,
-                    self._sw_value(form_data, "action"),
+                    self.dashboard_value(form_data, "action"),
                     form_data,
                 )
             except commands.CommandError as error:
@@ -98,27 +81,11 @@ class DashboardIntegration:
             return data.get("form") or data.get("json") or {}
         return data
 
-    @staticmethod
-    def _sw_value(data: typing.Any, key: str, default: str = "") -> str:
-        if not hasattr(data, "get"):
-            return default
-        value = data.get(key, default)
-        if isinstance(value, (list, tuple)):
-            value = value[0] if value else default
-        return default if value is None else str(value)
-
     @classmethod
     def _sw_bool(cls, data: typing.Any, key: str) -> bool:
         if not hasattr(data, "__contains__") or key not in data:
             return False
-        return cls._sw_value(data, key, "1").lower() not in {"", "0", "false", "no", "off"}
-
-    @staticmethod
-    def _sw_csrf(kwargs: dict[str, typing.Any]) -> str:
-        token = kwargs.get("csrf_token")
-        if not isinstance(token, (tuple, list)) or len(token) != 2:
-            return ""
-        return f'<input type="hidden" name="csrf_token" value="{html.escape(str(token[1]), quote=True)}">'
+        return cls.dashboard_value(data, key, "1").lower() not in {"", "0", "false", "no", "off"}
 
     @staticmethod
     def _sw_h(value: typing.Any) -> str:
@@ -134,10 +101,10 @@ class DashboardIntegration:
         conf = self.config.guild(guild)
         if action == "save_settings":
             try:
-                maximum = int(self._sw_value(data, "max_entries", "40"))
+                maximum = int(self.dashboard_value(data, "max_entries", "40"))
             except ValueError as exc:
                 raise commands.BadArgument("Maximum entries must be a whole number.") from exc
-            theme = self._sw_value(data, "default_theme", "rainbow").casefold()
+            theme = self.dashboard_value(data, "default_theme", "rainbow").casefold()
             if theme == "custom":
                 raise commands.BadArgument("Choose a built-in theme for instant wheels.")
             self._theme_colors(theme)
@@ -147,10 +114,10 @@ class DashboardIntegration:
             return "Wheel settings saved.", None
 
         if action == "save_wheel":
-            name = self._sw_value(data, "name")
-            entries = await self._validated_entries(guild, self._sw_value(data, "entries"))
-            theme = self._sw_value(data, "theme", "rainbow").casefold()
-            colors = self.parse_colors(self._sw_value(data, "colors")) if theme == "custom" else None
+            name = self.dashboard_value(data, "name")
+            entries = await self._validated_entries(guild, self.dashboard_value(data, "entries"))
+            theme = self.dashboard_value(data, "theme", "rainbow").casefold()
+            colors = self.parse_colors(self.dashboard_value(data, "colors")) if theme == "custom" else None
             clean = await self._create_or_update_wheel(
                 guild,
                 name,
@@ -163,14 +130,14 @@ class DashboardIntegration:
                 await conf.default_wheel.set(clean)
             return f"Saved {self._display_name(clean)} with {len(entries)} entries.", None
 
-        name = self._clean_name(self._sw_value(data, "name"))
+        name = self._clean_name(self.dashboard_value(data, "name"))
         if action == "set_default":
             await self._saved_wheel(guild, name)
             await conf.default_wheel.set(name)
             return f"{self._display_name(name)} is now the default wheel.", None
 
         if action == "delete_wheel":
-            if self._sw_value(data, "confirmation").upper() != "DELETE":
+            if self.dashboard_value(data, "confirmation").upper() != "DELETE":
                 raise commands.BadArgument("Type DELETE to confirm removing the wheel.")
             async with conf.wheels() as wheels:
                 if wheels.pop(name, None) is None:
@@ -248,7 +215,7 @@ class DashboardIntegration:
         settings = await conf.all()
         wheels = settings.get("wheels", {})
         default_name = settings.get("default_wheel")
-        csrf = self._sw_csrf(kwargs)
+        csrf = self.dashboard_csrf(kwargs)
         h = self._sw_h
 
         result_html = ""

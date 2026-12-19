@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.1
+
+- Internal: the dashboard page uses the shared dashboard helpers (permission check, form, value and CSRF handling) instead of its own copy. No visible change.
+
 ## 1.3.0 - 2026-07-16
 
 - Reorganized the dashboard into responsive Active Channels, Settings, and Maintenance tabs that remain selected after form submissions.

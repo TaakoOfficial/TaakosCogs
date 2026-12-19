@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.3
+
+- Internal: the dashboard page uses the shared dashboard helpers (permission check, form, value and CSRF handling) instead of its own copy. No visible change.
+
 ## 0.5.2
 
 - Fixed: the temporary-role sweeper no longer erases roles granted while it runs, retries entries that failed, and one bad entry or guild no longer stops it for everyone.

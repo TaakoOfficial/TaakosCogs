@@ -2,7 +2,7 @@
     "$schema": "https://raw.githubusercontent.com/Cog-Creators/Red-DiscordBot/V3/develop/schema/red_cog.schema.json",
     "name": "secretsentinel",
     "author": ["Taako"],
-    "version": "1.2.0",
+    "version": "1.2.1",
     "description": "Detects likely credentials in messages and small text attachments, optionally deletes the source message, alerts staff without reproducing the value, and tells the author to rotate it.",
     "install_msg": "SecretSentinel is disabled by default. Run `[p]secretsentinel setup #security-alerts` to configure safe defaults and enable it.",
     "short": "Privacy-safe detection for accidentally exposed credentials.",

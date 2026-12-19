@@ -2,7 +2,7 @@
     "$schema": "https://raw.githubusercontent.com/Cog-Creators/Red-DiscordBot/V3/develop/schema/red_cog.schema.json",
     "name": "knowledgegarden",
     "author": ["Taako"],
-    "version": "1.2.1",
+    "version": "1.2.2",
     "description": "Capture solved Discord discussions into reviewed knowledge entries with separate publishing, local provider-free search, tags, source links, bounded revision history, retirement, duplicate suggestions, and JSON export.",
     "install_msg": "Create a draft with `[p]knowledgegarden draft <title> <answer>` or reply to a solved message and use `[p]knowledgegarden capture <title>`.",
     "short": "Turn solved discussions into reviewed, searchable community answers.",
