@@ -40,5 +40,10 @@
         "repboard",
         "reviewhub",
         "slashlink"
+    ],
+    "roleguard.py": [
+        "eventcheckin",
+        "sponsorsync",
+        "rolekit"
     ]
 }

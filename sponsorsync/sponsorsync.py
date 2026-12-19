@@ -15,6 +15,7 @@ from redbot.core import Config, commands
 
 from .dashboard_integration import DashboardIntegration
 from .guild_pass import each_guild
+from .roleguard import assignability_problem
 
 if TYPE_CHECKING:
     from redbot.core.bot import Red
@@ -163,8 +164,8 @@ class SponsorSync(DashboardIntegration, commands.Cog):
     @tier.command(name="add")
     async def tier_add(self, ctx: commands.Context, name: str, role: discord.Role) -> None:
         """Map a provider-neutral tier name to a Discord role."""
-        if role.managed or role >= ctx.guild.me.top_role:
-            raise commands.BadArgument("Choose a role the bot can manage.")
+        if problem := assignability_problem(ctx.guild.me, role):
+            raise commands.BadArgument(problem)
         key = self._tier_key(name)
         async with self.config.guild(ctx.guild).tiers() as tiers:
             tiers[key] = {"name": name[:50], "role_id": role.id, "created_at": self._now()}

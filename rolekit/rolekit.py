@@ -12,6 +12,7 @@ import discord
 from redbot.core import Config, commands
 
 from .dashboard_integration import DashboardIntegration
+from .roleguard import assignability_problem
 
 __red_end_user_data_statement__ = (
     "This cog stores per-server message XP totals, message counts, and level-up ping "
@@ -879,8 +880,8 @@ class RoleKit(DashboardIntegration, commands.Cog):
         """Use an existing role as a level reward."""
         if not 1 <= level <= self.MAX_LEVEL:
             raise commands.BadArgument(f"Level must be between 1 and {self.MAX_LEVEL}.")
-        if ctx.guild.me is None or role >= ctx.guild.me.top_role:
-            raise commands.BadArgument("That role must be below the bot's highest role.")
+        if problem := assignability_problem(ctx.guild.me, role):
+            raise commands.BadArgument(problem)
         async with self.config.guild(ctx.guild).level_roles() as rewards:
             rewards[str(level)] = role.id
         await ctx.send(
