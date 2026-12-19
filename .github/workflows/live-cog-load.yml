@@ -10,7 +10,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: live-cog-load
+  # Scope per PR/ref so one PR's run never cancels another's (or main's).
+  group: live-cog-load-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
