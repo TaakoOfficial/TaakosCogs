@@ -1,5 +1,9 @@
 # Changelog
 
+## [2.1.1]
+
+- Fixed: level-reward roles are now rejected when they are @everyone, integration-managed, or the bot lacks Manage Roles (previously only the role hierarchy was checked), with the specific reason shown.
+
 ## [2.1.0] - 2026-08-02
 
 - Added a per-member `levelping` command for opting in to or out of level-up notification pings.

@@ -19,6 +19,7 @@ from redbot.core import Config, commands
 from .calendar_utils import build_calendar
 from .dashboard_integration import DashboardIntegration
 from .locked_store import LockedStore, MissingError, Tx
+from .roleguard import assignability_problem
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -617,8 +618,8 @@ class EventCheckin(DashboardIntegration, commands.Cog):
     @commands.admin_or_permissions(manage_roles=True)
     async def reward_role(self, ctx: commands.Context, event_id: int, role: discord.Role | None = None) -> None:
         """Set a role awarded to checked-in attendees when finalized."""
-        if role and (role.managed or role >= ctx.guild.me.top_role):
-            raise commands.BadArgument("Choose a role the bot can manage.")
+        if role and (problem := assignability_problem(ctx.guild.me, role)):
+            raise commands.BadArgument(problem)
         await self._mutate(ctx.guild, event_id, lambda item: item.__setitem__("reward_role_id", role.id if role else None))
         await ctx.send(f"Reward role set to {role.mention}." if role else "Reward role cleared.")
 
