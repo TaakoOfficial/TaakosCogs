@@ -85,16 +85,6 @@ jobs:
       - name: Sync locked environment
         run: uv sync --locked --all-groups
 
-      - name: Download pinned Downloader test helper
-        shell: bash
-        run: |
-          set -euo pipefail
-          helper="$RUNNER_TEMP/test_downloader_cogs.py"
-          curl --fail --location --silent --show-error \
-            "https://c.csw.im/actions/red-discordbot/raw/commit/29eff736736e8ddd9ab424b3a2724fd2af6a9a62/actions/test-red-discordbot-downloader/test_downloader_cogs.py" \
-            --output "$helper"
-          echo "61388510472da5fb5d4b2d96b6bcda780b0fd382fd048a1cf2b061f9076bc582  $helper" | sha256sum --check --strict
-
       - name: Test every cog through Red Downloader
         shell: bash
         env:
@@ -146,7 +136,7 @@ jobs:
             exit 1
           fi
 
-          if ! uv run --locked python "$RUNNER_TEMP/test_downloader_cogs.py"; then
+          if ! uv run --locked python .github/scripts/test_downloader_cogs.py; then
             tail -n 200 "$bot_log"
             exit 1
           fi

@@ -34,6 +34,7 @@ package = false
 [tool.ruff]
 target-version = "py39"
 line-length = 130
+extend-exclude = [".github/scripts/test_downloader_cogs.py"]  # vendored upstream helper
 
 [tool.ruff.lint]
 extend-select = [
