@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import html
 import logging
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any
 
 from redbot.core import commands
+
+from .dashboard_kit import DashboardKit, dashboard_page
 
 if TYPE_CHECKING:
     import discord
@@ -15,32 +17,16 @@ if TYPE_CHECKING:
 log = logging.getLogger("red.taakoscogs.repboard.dashboard")
 
 
-def dashboard_page(*args, **kwargs):
-    def decorator(func: Callable):
-        func.__dashboard_decorator_params__ = (args, kwargs)
-        return func
-
-    return decorator
-
-
-class DashboardIntegration:
+class DashboardIntegration(DashboardKit):
     """RepBoard policy, channel, and limit controls."""
-
-    @commands.Cog.listener()
-    async def on_dashboard_cog_add(self, dashboard_cog: commands.Cog) -> None:
-        handler = dashboard_cog.rpc.third_parties_handler
-        try:
-            handler.add_third_party(self, overwrite=True)
-        except TypeError:
-            handler.add_third_party(self)
 
     @dashboard_page(name=None, description="Configure reputation rules and channels.", methods=("GET", "POST"))
     async def dashboard_page(self, user: discord.User, guild: discord.Guild, **kwargs: Any):
-        if not await self._rep_can_manage(user, guild):
+        if not await self.dashboard_can_manage(user, guild):
             return {"status": 1, "error_title": "Insufficient Permissions", "error_message": "Manage Server is required."}
         notices = []
         if kwargs.get("method", "GET").upper() == "POST":
-            form = self._rep_form(kwargs)
+            form = self.dashboard_form(kwargs)
             try:
                 await self._rep_save(guild, form)
             except (commands.CommandError, ValueError) as error:
@@ -48,7 +34,7 @@ class DashboardIntegration:
             else:
                 notices.append({"message": "RepBoard settings saved.", "category": "success"})
         settings = await self.config.guild(guild).all()
-        source = self._rep_source(guild, settings, self._rep_csrf(kwargs))
+        source = self._rep_source(guild, settings, self.dashboard_csrf(kwargs))
         return {"status": 0, "notifications": notices, "web_content": {"source": source, "expanded": True}}
 
     async def _rep_save(self, guild, form):
@@ -100,34 +86,14 @@ class DashboardIntegration:
 <label class="check"><input type="checkbox" name="allow_self_rep"{self._rep_mark(settings.get("allow_self_rep"))}> Allow self-reputation</label>
 </div><button class="btn btn-primary">Save RepBoard Settings</button></form></section>"""
 
-    async def _rep_can_manage(self, user, guild):
-        member = guild.get_member(user.id)
-        return bool(
-            user.id in getattr(self.bot, "owner_ids", set())
-            or (member and await self.bot.is_admin(member))
-            or (member and member.guild_permissions.manage_guild),
-        )
-
-    @staticmethod
-    def _rep_form(kwargs):
-        data = kwargs.get("data") or {}
-        return (data.get("form") or data.get("json") or {}) if isinstance(data, dict) else data
-
-    @staticmethod
-    def _rep_value(form, key, default=""):
-        value = form.get(key, default) if hasattr(form, "get") else default
-        if isinstance(value, (list, tuple)):
-            value = value[0] if value else default
-        return default if value is None else str(value)
-
     @classmethod
     def _rep_checked(cls, form, key):
-        return cls._rep_value(form, key).lower() in {"1", "true", "on", "yes"}
+        return cls.dashboard_value(form, key).lower() in {"1", "true", "on", "yes"}
 
     @classmethod
     def _rep_int(cls, form, key, minimum, maximum):
         try:
-            value = int(cls._rep_value(form, key))
+            value = int(cls.dashboard_value(form, key))
         except ValueError as error:
             raise commands.BadArgument(f"{key.replace('_', ' ')} must be a number.") from error
         if not minimum <= value <= maximum:
@@ -136,7 +102,7 @@ class DashboardIntegration:
 
     @classmethod
     def _rep_channel(cls, guild, form, key):
-        raw = cls._rep_value(form, key)
+        raw = cls.dashboard_value(form, key)
         if not raw:
             return None
         try:
@@ -157,10 +123,3 @@ class DashboardIntegration:
     @staticmethod
     def _rep_mark(value):
         return " checked" if value else ""
-
-    @staticmethod
-    def _rep_csrf(kwargs):
-        token = kwargs.get("csrf_token")
-        if not isinstance(token, (tuple, list)) or len(token) != 2:
-            return ""
-        return f'<input type="hidden" name="csrf_token" value="{html.escape(str(token[1]), quote=True)}">'

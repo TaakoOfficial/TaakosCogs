@@ -4,38 +4,24 @@
 from __future__ import annotations
 
 import html
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any
 
 from redbot.core import commands
+
+from .dashboard_kit import DashboardKit, dashboard_page
 
 if TYPE_CHECKING:
     import discord
 
 
-def dashboard_page(*args, **kwargs):
-    def decorator(func: Callable):
-        func.__dashboard_decorator_params__ = (args, kwargs)
-        return func
-
-    return decorator
-
-
-class DashboardIntegration:
-    @commands.Cog.listener()
-    async def on_dashboard_cog_add(self, dashboard_cog: commands.Cog) -> None:
-        handler = dashboard_cog.rpc.third_parties_handler
-        try:
-            handler.add_third_party(self, overwrite=True)
-        except TypeError:
-            handler.add_third_party(self)
-
+class DashboardIntegration(DashboardKit):
     @dashboard_page(name=None, description="Configure forum workflow policy and view queues.", methods=("GET", "POST"))
     async def dashboard_page(self, user: discord.User, guild: discord.Guild, **kwargs: Any):
-        if not await self._dash_can_manage(user, guild):
+        if not await self.dashboard_can_manage(user, guild):
             return {"status": 1, "error_title": "Insufficient Permissions", "error_message": "Manage Server is required."}
         notices = []
         if kwargs.get("method", "GET").upper() == "POST":
-            form = self._dash_form(kwargs)
+            form = self.dashboard_form(kwargs)
             try:
                 await self._dash_save(guild, form)
             except (commands.CommandError, ValueError) as error:
@@ -50,7 +36,7 @@ class DashboardIntegration:
         source = f"""
 <section class="ff-dash"><style>{self._dash_css()}</style><h2>ForumFlow</h2><p>Workflow policy for <strong>{html.escape(guild.name)}</strong>.</p>
 <div class="grid"><div class="card"><b>{len(settings["forum_ids"])}</b><br>managed forums</div><div class="card"><b>{len(settings["records"])}</b><br>tracked posts</div><div class="card"><b>{html.escape(", ".join(f"{k}: {v}" for k, v in sorted(states.items())) or "No activity")}</b><br>queue states</div></div>
-<form method="POST" class="card">{self._dash_csrf(kwargs)}<div class="grid">
+<form method="POST" class="card">{self.dashboard_csrf(kwargs)}<div class="grid">
 <label>Staff role<select name="staff_role_id">{self._dash_options(guild.roles, settings["staff_role_id"], "Manage Threads only")}</select></label>
 <label>Log channel<select name="log_channel_id">{self._dash_options(guild.text_channels, settings["log_channel_id"], "Disabled", "#")}</select></label>
 <label>Stale after (hours)<input type="number" min="1" max="8760" name="stale_hours" value="{settings["stale_hours"]}"></label>
@@ -65,32 +51,14 @@ class DashboardIntegration:
         await conf.stale_hours.set(self._dash_int(form, "stale_hours", 1, 8760))
         await conf.auto_controls.set(self._dash_checked(form, "auto_controls"))
 
-    async def _dash_can_manage(self, user, guild):
-        member = guild.get_member(user.id)
-        return bool(
-            user.id in getattr(self.bot, "owner_ids", set())
-            or (member and await self.bot.is_admin(member))
-            or (member and member.guild_permissions.manage_guild)
-        )
-
-    @staticmethod
-    def _dash_form(kwargs):
-        data = kwargs.get("data") or {}
-        return (data.get("form") or data.get("json") or {}) if isinstance(data, dict) else data
-
-    @staticmethod
-    def _dash_value(form, key, default=""):
-        value = form.get(key, default) if hasattr(form, "get") else default
-        return (value[0] if value else default) if isinstance(value, (list, tuple)) else default if value is None else str(value)
-
     @classmethod
     def _dash_checked(cls, form, key):
-        return cls._dash_value(form, key).lower() in {"1", "true", "on", "yes"}
+        return cls.dashboard_value(form, key).lower() in {"1", "true", "on", "yes"}
 
     @classmethod
     def _dash_int(cls, form, key, minimum, maximum):
         try:
-            value = int(cls._dash_value(form, key))
+            value = int(cls.dashboard_value(form, key))
         except ValueError as error:
             raise commands.BadArgument(f"{key.replace('_', ' ')} must be a number.") from error
         if not minimum <= value <= maximum:
@@ -99,7 +67,7 @@ class DashboardIntegration:
 
     @classmethod
     def _dash_id(cls, guild, form, key, kind):
-        raw = cls._dash_value(form, key)
+        raw = cls.dashboard_value(form, key)
         if not raw:
             return None
         try:
@@ -123,15 +91,6 @@ class DashboardIntegration:
     @staticmethod
     def _dash_mark(value):
         return " checked" if value else ""
-
-    @staticmethod
-    def _dash_csrf(kwargs):
-        token = kwargs.get("csrf_token")
-        return (
-            ""
-            if not isinstance(token, (tuple, list)) or len(token) != 2
-            else f'<input type="hidden" name="csrf_token" value="{html.escape(str(token[1]), quote=True)}">'
-        )
 
     @staticmethod
     def _dash_css():

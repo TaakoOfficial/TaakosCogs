@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.1
+
+- Internal: the dashboard page now uses the shared dashboard helpers (permission check, form and CSRF handling) instead of its own copy. No visible change, except that a numeric 0 or boolean false sent as JSON is now read as "0"/"False" rather than an empty value.
+
 ## 1.4.0
 
 - Fixed lost updates: RSVPs, withdrawals, check-ins and staff changes made while a reminder or another command was running are no longer overwritten, the capacity limit can no longer be exceeded by simultaneous RSVPs, and concurrent event creation can no longer hand out duplicate event IDs. All event changes now go through one locked store, and Discord calls happen after the lock is released.

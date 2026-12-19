@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.2
+
+- Internal: the dashboard page now uses the shared dashboard helpers (permission check, form and CSRF handling) instead of its own copy. No visible change, except that a numeric 0 or boolean false sent as JSON is now read as "0"/"False" rather than an empty value.
+
 ## 1.0.1
 
 - Fixed: reconciling no longer writes back a stale copy of the subscriber list, which could undo edits and data erasures made while it ran; one guild's error no longer stops syncing for the rest.

@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import html
 import logging
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any
 from zoneinfo import available_timezones
 
 from redbot.core import commands
+
+from .dashboard_kit import DashboardKit, dashboard_page
 
 if TYPE_CHECKING:
     import discord
@@ -16,34 +18,18 @@ if TYPE_CHECKING:
 log = logging.getLogger("red.taakoscogs.fivemstatus.dashboard")
 
 
-def dashboard_page(*args, **kwargs):
-    def decorator(func: Callable):
-        func.__dashboard_decorator_params__ = (args, kwargs)
-        return func
-
-    return decorator
-
-
-class DashboardIntegration:
+class DashboardIntegration(DashboardKit):
     """FiveM endpoint, panel presentation, links, and restart controls."""
-
-    @commands.Cog.listener()
-    async def on_dashboard_cog_add(self, dashboard_cog: commands.Cog) -> None:
-        handler = dashboard_cog.rpc.third_parties_handler
-        try:
-            handler.add_third_party(self, overwrite=True)
-        except TypeError:
-            handler.add_third_party(self)
 
     @dashboard_page(name=None, description="Configure and operate the FiveM status panel.", methods=("GET", "POST"))
     async def dashboard_page(self, user: discord.User, guild: discord.Guild, **kwargs: Any):
-        if not await self._fm_can_manage(user, guild):
+        if not await self.dashboard_can_manage(user, guild):
             return {"status": 1, "error_title": "Insufficient Permissions", "error_message": "Manage Server is required."}
         notices = []
         if kwargs.get("method", "GET").upper() == "POST":
-            form = self._fm_form(kwargs)
+            form = self.dashboard_form(kwargs)
             try:
-                message = await self._fm_action(guild, self._fm_value(form, "action"), form)
+                message = await self._fm_action(guild, self.dashboard_value(form, "action"), form)
             except (commands.CommandError, ValueError) as error:
                 notices.append({"message": str(error), "category": "error"})
             except Exception as error:
@@ -52,7 +38,7 @@ class DashboardIntegration:
             else:
                 notices.append({"message": message, "category": "success"})
         settings = await self.config.guild(guild).all()
-        source = self._fm_source(guild, settings, self._fm_csrf(kwargs))
+        source = self._fm_source(guild, settings, self.dashboard_csrf(kwargs))
         return {"status": 0, "notifications": notices, "web_content": {"source": source, "expanded": True}}
 
     async def _fm_action(self, guild, action, form):
@@ -67,19 +53,19 @@ class DashboardIntegration:
         raise commands.BadArgument("Choose a valid dashboard action.")
 
     async def _fm_save(self, guild, form):
-        server = self._normalize_server_address(self._fm_value(form, "server_address"))
+        server = self._normalize_server_address(self.dashboard_value(form, "server_address"))
         channel_id = self._fm_channel(guild, form)
-        timezone_name = self._fm_value(form, "timezone")
+        timezone_name = self.dashboard_value(form, "timezone")
         if timezone_name not in available_timezones():
             raise commands.BadArgument("Choose a valid IANA timezone.")
         restart_times = []
-        for line in self._fm_value(form, "restart_times").splitlines():
+        for line in self.dashboard_value(form, "restart_times").splitlines():
             if line.strip():
                 parsed = self._parse_restart_time(line)
                 if parsed not in restart_times:
                     restart_times.append(parsed)
         restart_times.sort()
-        color_raw = self._fm_value(form, "embed_color").lstrip("#")
+        color_raw = self.dashboard_value(form, "embed_color").lstrip("#")
         try:
             color = int(color_raw, 16)
         except ValueError as error:
@@ -89,10 +75,10 @@ class DashboardIntegration:
         await conf.enabled.set(self._fm_checked(form, "enabled"))
         await conf.server_address.set(server)
         await conf.status_channel_id.set(channel_id)
-        await conf.display_name.set(self._clean_optional_text(self._fm_value(form, "display_name"), 120))
-        await conf.status_message.set(self._clean_optional_text(self._fm_value(form, "status_message"), 300))
+        await conf.display_name.set(self._clean_optional_text(self.dashboard_value(form, "display_name"), 120))
+        await conf.status_message.set(self._clean_optional_text(self.dashboard_value(form, "status_message"), 300))
         for key in ("logo_url", "image_url", "connect_url", "discord_url", "hosting_url"):
-            await getattr(conf, key).set(self._clean_optional_url(self._fm_value(form, key) or None))
+            await getattr(conf, key).set(self._clean_optional_url(self.dashboard_value(form, key) or None))
         await conf.embed_color.set(color)
         await conf.restart_times.set(restart_times)
         await conf.timezone.set(timezone_name)
@@ -132,34 +118,14 @@ class DashboardIntegration:
 <section class="card"><h3>Panel operations</h3><div class="actions">{self._fm_button(csrf, "post", "Post Fresh Panel")}{self._fm_button(csrf, "refresh", "Refresh Now")}</div>
 <p>Message ID: <code>{html.escape(str(settings.get("status_message_id") or "Not posted"))}</code> · Online since: <code>{html.escape(str(settings.get("online_since") or "Offline"))}</code></p></section></section>"""
 
-    async def _fm_can_manage(self, user, guild):
-        member = guild.get_member(user.id)
-        return bool(
-            user.id in getattr(self.bot, "owner_ids", set())
-            or (member and await self.bot.is_admin(member))
-            or (member and member.guild_permissions.manage_guild),
-        )
-
-    @staticmethod
-    def _fm_form(kwargs):
-        data = kwargs.get("data") or {}
-        return (data.get("form") or data.get("json") or {}) if isinstance(data, dict) else data
-
-    @staticmethod
-    def _fm_value(form, key, default=""):
-        value = form.get(key, default) if hasattr(form, "get") else default
-        if isinstance(value, (list, tuple)):
-            value = value[0] if value else default
-        return default if value is None else str(value)
-
     @classmethod
     def _fm_checked(cls, form, key):
-        return cls._fm_value(form, key).lower() in {"1", "true", "on", "yes"}
+        return cls.dashboard_value(form, key).lower() in {"1", "true", "on", "yes"}
 
     @classmethod
     def _fm_channel(cls, guild, form):
         try:
-            channel_id = int(cls._fm_value(form, "status_channel_id"))
+            channel_id = int(cls.dashboard_value(form, "status_channel_id"))
         except ValueError as error:
             raise commands.BadArgument("Choose a status channel.") from error
         if guild.get_channel(channel_id) not in guild.text_channels:
@@ -179,12 +145,3 @@ class DashboardIntegration:
     @staticmethod
     def _fm_button(csrf, action, label):
         return f'<form method="POST">{csrf}<input type="hidden" name="action" value="{action}"><button class="btn btn-secondary">{label}</button></form>'
-
-    @staticmethod
-    def _fm_csrf(kwargs):
-        token = kwargs.get("csrf_token")
-        return (
-            ""
-            if not isinstance(token, (tuple, list)) or len(token) != 2
-            else f'<input type="hidden" name="csrf_token" value="{html.escape(str(token[1]), quote=True)}">'
-        )

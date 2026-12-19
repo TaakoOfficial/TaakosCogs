@@ -2,7 +2,7 @@
     "$schema": "https://raw.githubusercontent.com/Cog-Creators/Red-DiscordBot/V3/develop/schema/red_cog.schema.json",
     "name": "accessreview",
     "author": ["Taako"],
-    "version": "1.0.0",
+    "version": "1.0.1",
     "description": "Periodic access certification campaigns for sensitive Discord roles with member snapshots, reviewer attestations, separation of decisions from enforcement, completion tracking, and CSV evidence exports.",
     "install_msg": "AccessReview loaded. Start a campaign with `[p]accessreview create <name> <role>`.",
     "short": "Review and certify sensitive role access with safe, auditable campaigns.",

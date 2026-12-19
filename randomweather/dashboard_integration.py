@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import html
 import logging
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any
 
 import pytz
 from redbot.core import commands
+
+from .dashboard_kit import DashboardKit, dashboard_page
 
 if TYPE_CHECKING:
     import discord
@@ -16,24 +18,8 @@ if TYPE_CHECKING:
 log = logging.getLogger("red.taakoscogs.randomweather.dashboard")
 
 
-def dashboard_page(*args, **kwargs):
-    def decorator(func: Callable):
-        func.__dashboard_decorator_params__ = (args, kwargs)
-        return func
-
-    return decorator
-
-
-class DashboardIntegration:
+class DashboardIntegration(DashboardKit):
     """Random-weather schedule, presentation, and posting controls."""
-
-    @commands.Cog.listener()
-    async def on_dashboard_cog_add(self, dashboard_cog: commands.Cog) -> None:
-        handler = dashboard_cog.rpc.third_parties_handler
-        try:
-            handler.add_third_party(self, overwrite=True)
-        except TypeError:
-            handler.add_third_party(self)
 
     @dashboard_page(
         name=None,
@@ -41,13 +27,13 @@ class DashboardIntegration:
         methods=("GET", "POST"),
     )
     async def dashboard_page(self, user: discord.User, guild: discord.Guild, **kwargs: Any):
-        if not await self._rw_can_manage(user, guild):
+        if not await self.dashboard_can_manage(user, guild):
             return {"status": 1, "error_title": "Insufficient Permissions", "error_message": "Manage Server is required."}
         notices = []
         if kwargs.get("method", "GET").upper() == "POST":
-            form = self._rw_form(kwargs)
+            form = self.dashboard_form(kwargs)
             try:
-                message = await self._rw_action(guild, self._rw_value(form, "action"), form)
+                message = await self._rw_action(guild, self.dashboard_value(form, "action"), form)
             except (commands.CommandError, ValueError) as error:
                 notices.append({"message": str(error), "category": "error"})
             except Exception as error:
@@ -56,7 +42,7 @@ class DashboardIntegration:
             else:
                 notices.append({"message": message, "category": "success"})
         settings = await self.config.guild(guild).all()
-        source = self._rw_source(guild, settings, self._rw_csrf(kwargs))
+        source = self._rw_source(guild, settings, self.dashboard_csrf(kwargs))
         return {"status": 0, "notifications": notices, "web_content": {"source": source, "expanded": True}}
 
     async def _rw_action(self, guild, action, form):
@@ -77,20 +63,20 @@ class DashboardIntegration:
     async def _rw_save(self, guild, form):
         channel_id = self._rw_optional_id(guild, form, "channel_id", "channel")
         role_id = self._rw_optional_id(guild, form, "role_id", "role")
-        timezone_name = self._rw_value(form, "time_zone")
+        timezone_name = self.dashboard_value(form, "time_zone")
         if timezone_name not in pytz.all_timezones:
             raise commands.BadArgument("Choose a valid IANA timezone.")
-        schedule_mode = self._rw_value(form, "schedule_mode")
+        schedule_mode = self.dashboard_value(form, "schedule_mode")
         refresh_time = None
         refresh_interval = None
         if schedule_mode == "daily":
-            raw_time = self._rw_value(form, "refresh_time")
+            raw_time = self.dashboard_value(form, "refresh_time")
             if len(raw_time) != 5 or raw_time[2] != ":":
                 raise commands.BadArgument("Choose a valid daily update time.")
             refresh_time = raw_time.replace(":", "")
         elif schedule_mode == "interval":
             try:
-                minutes = int(self._rw_value(form, "refresh_minutes"))
+                minutes = int(self.dashboard_value(form, "refresh_minutes"))
             except ValueError as error:
                 raise commands.BadArgument("Update interval must be a whole number of minutes.") from error
             if not 1 <= minutes <= 10080:
@@ -98,7 +84,7 @@ class DashboardIntegration:
             refresh_interval = minutes * 60
         elif schedule_mode != "manual":
             raise commands.BadArgument("Choose a valid update schedule.")
-        raw_color = self._rw_value(form, "embed_color").lstrip("#")
+        raw_color = self.dashboard_value(form, "embed_color").lstrip("#")
         try:
             color = int(raw_color, 16)
         except ValueError as error:
@@ -160,33 +146,13 @@ class DashboardIntegration:
 </div><p>Last refresh timestamp: <code>{html.escape(str(settings.get("last_refresh") or "Never"))}</code></p></section>
 </section>"""
 
-    async def _rw_can_manage(self, user, guild):
-        member = guild.get_member(user.id)
-        return bool(
-            user.id in getattr(self.bot, "owner_ids", set())
-            or (member and await self.bot.is_admin(member))
-            or (member and member.guild_permissions.manage_guild),
-        )
-
-    @staticmethod
-    def _rw_form(kwargs):
-        data = kwargs.get("data") or {}
-        return (data.get("form") or data.get("json") or {}) if isinstance(data, dict) else data
-
-    @staticmethod
-    def _rw_value(form, key, default=""):
-        value = form.get(key, default) if hasattr(form, "get") else default
-        if isinstance(value, (list, tuple)):
-            value = value[0] if value else default
-        return default if value is None else str(value)
-
     @classmethod
     def _rw_checked(cls, form, key):
-        return cls._rw_value(form, key).lower() in {"1", "true", "yes", "on"}
+        return cls.dashboard_value(form, key).lower() in {"1", "true", "yes", "on"}
 
     @classmethod
     def _rw_optional_id(cls, guild, form, key, kind):
-        raw = cls._rw_value(form, key)
+        raw = cls.dashboard_value(form, key)
         if not raw:
             return None
         try:
@@ -218,10 +184,3 @@ class DashboardIntegration:
     @staticmethod
     def _rw_button(csrf, action, label):
         return f'<form method="POST">{csrf}<input type="hidden" name="action" value="{action}"><button class="btn btn-secondary">{label}</button></form>'
-
-    @staticmethod
-    def _rw_csrf(kwargs):
-        token = kwargs.get("csrf_token")
-        if not isinstance(token, (tuple, list)) or len(token) != 2:
-            return ""
-        return f'<input type="hidden" name="csrf_token" value="{html.escape(str(token[1]), quote=True)}">'

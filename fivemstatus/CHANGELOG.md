@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.3
+
+- Internal: the dashboard page now uses the shared dashboard helpers (permission check, form and CSRF handling) instead of its own copy. No visible change, except that a numeric 0 or boolean false sent as JSON is now read as "0"/"False" rather than an empty value.
+
 ## 1.3.2
 
 - Fixed: a transient Discord error while looking up the status panel no longer posts a new panel every minute; a new one is posted only when the old message is really gone.

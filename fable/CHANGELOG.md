@@ -1,5 +1,9 @@
 # Changelog
 
+## [2.1.2]
+
+- Internal: the dashboard page now uses the shared dashboard helpers (permission check, form and CSRF handling) instead of its own copy. No visible change, except that a numeric 0 or boolean false sent as JSON is now read as "0"/"False" rather than an empty value.
+
 ## [2.1.1] - 2026-08-04
 
 - Declared the Google API and graph-visualization clients as Downloader-managed requirements so clean installations load successfully.
