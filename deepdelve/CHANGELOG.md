@@ -2,6 +2,10 @@
 
 All notable changes to `deepdelve` are documented here.
 
+## 5.0.4
+
+- Fixed lost updates in auctions, arena duels, parties and player guilds. These commands changed a player's profile while holding only the server-wide lock, so a simultaneous action by that player (or by the seller or challenger on the other side of a sale or duel) could overwrite their gold or inventory. They now also hold each affected player's lock (always guild first, then players in ascending ID order) and reload the profile after acquiring it.
+
 ## 5.0.3
 
 - Stop the persistent world-boss view through discord.py's supported view lifecycle during cog unload.
