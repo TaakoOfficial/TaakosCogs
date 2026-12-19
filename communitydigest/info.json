@@ -2,7 +2,7 @@
     "$schema": "https://raw.githubusercontent.com/Cog-Creators/Red-DiscordBot/V3/develop/schema/red_cog.schema.json",
     "name": "communitydigest",
     "author": ["Taako"],
-    "version": "1.0.0",
+    "version": "1.0.1",
     "description": "Privacy-conscious scheduled community recaps with channel and forum activity, top discussions, popular links, contributor counts, previews, and automatic posting without requiring an AI provider.",
     "install_msg": "CommunityDigest loaded. Add sources with `[p]communitydigest source add`, set a destination, then preview or run it.",
     "short": "Scheduled channel and forum recaps with highlights, links, and activity summaries.",

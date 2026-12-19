@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import logging
 import time
 from collections import Counter
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -13,9 +14,13 @@ from redbot.core import Config, commands
 
 from .checks import Finding, analyze_snapshot, finding_changes
 from .dashboard_integration import DashboardIntegration
+from .guild_pass import each_guild, restart_later
 
 if TYPE_CHECKING:
     from redbot.core.bot import Red
+
+
+log = logging.getLogger("red.taakoscogs.serverdoctor")
 
 
 class ServerDoctor(DashboardIntegration, commands.Cog):
@@ -105,39 +110,49 @@ class ServerDoctor(DashboardIntegration, commands.Cog):
     @tasks.loop(minutes=30)
     async def doctor_loop(self) -> None:
         now = int(time.time())
-        for guild in self.bot.guilds:
-            conf = self.config.guild(guild)
-            settings = await conf.all()
-            hours = int(settings["schedule_hours"])
-            if not hours or now - int(settings["last_scheduled_at"]) < hours * 3600:
-                continue
-            channel = guild.get_channel(settings["report_channel_id"])
-            if not isinstance(channel, discord.TextChannel):
-                continue
-            findings = await self.diagnose(guild)
-            added, resolved = finding_changes(settings["last_finding_codes"], findings)
-            if added or resolved:
-                embed = discord.Embed(
-                    title="ServerDoctor changes", color=discord.Color.orange() if added else discord.Color.green()
+        await each_guild(self.bot.guilds, lambda guild: self._scheduled_scan(guild, now), log=log, what="ServerDoctor scan")
+
+    @doctor_loop.error
+    async def doctor_loop_error(self, error: BaseException) -> None:
+        log.error("ServerDoctor loop stopped: %s", error)
+        restart_later(self.doctor_loop, log)
+
+    async def _scheduled_scan(self, guild: discord.Guild, now: int) -> None:
+        conf = self.config.guild(guild)
+        settings = await conf.all()
+        hours = int(settings["schedule_hours"])
+        if not hours or now - int(settings["last_scheduled_at"]) < hours * 3600:
+            return
+        channel = guild.get_channel(settings["report_channel_id"])
+        if not isinstance(channel, discord.TextChannel):
+            return
+        findings = await self.diagnose(guild)
+        added, resolved = finding_changes(settings["last_finding_codes"], findings)
+        reported = True
+        if added or resolved:
+            embed = discord.Embed(title="ServerDoctor changes", color=discord.Color.orange() if added else discord.Color.green())
+            if added:
+                embed.add_field(
+                    name="New findings",
+                    value="\n".join(f"`{item.code}` [{item.severity}] {item.title}" for item in added)[:1024],
+                    inline=False,
                 )
-                if added:
-                    embed.add_field(
-                        name="New findings",
-                        value="\n".join(f"`{item.code}` [{item.severity}] {item.title}" for item in added)[:1024],
-                        inline=False,
-                    )
-                if resolved:
-                    embed.add_field(name="Resolved", value="\n".join(f"`{code}`" for code in resolved)[:1024], inline=False)
-                try:
-                    await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
-                except (discord.Forbidden, discord.HTTPException) as error:
-                    await self._audit(guild, "scheduled scan", "failed", str(error))
-                else:
-                    await self._audit(guild, "scheduled scan", "completed", f"{len(added)} new, {len(resolved)} resolved")
+            if resolved:
+                embed.add_field(name="Resolved", value="\n".join(f"`{code}`" for code in resolved)[:1024], inline=False)
+            try:
+                await channel.send(embed=embed, allowed_mentions=discord.AllowedMentions.none())
+            except (discord.Forbidden, discord.HTTPException) as error:
+                reported = False
+                await self._audit(guild, "scheduled scan", "failed", str(error))
+            else:
+                await self._audit(guild, "scheduled scan", "completed", f"{len(added)} new, {len(resolved)} resolved")
+        if reported:
+            # Remember the findings only once they were reported; otherwise the next scan would
+            # see them as already known and never tell anyone.
             await conf.last_finding_codes.set([item.code for item in findings])
-            await conf.last_scheduled_at.set(now)
-            await conf.last_scan_at.set(now)
-            await conf.last_summary.set(dict(Counter(item.severity for item in findings)))
+        await conf.last_scheduled_at.set(now)
+        await conf.last_scan_at.set(now)
+        await conf.last_summary.set(dict(Counter(item.severity for item in findings)))
 
     @doctor_loop.before_loop
     async def before_doctor_loop(self) -> None:

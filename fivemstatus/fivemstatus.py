@@ -782,13 +782,10 @@ class FiveMStatus(DashboardIntegration, commands.Cog):
         if message_id and not force_post:
             try:
                 message = await channel.fetch_message(int(message_id))
-            except (
-                discord.NotFound,
-                discord.Forbidden,
-                discord.HTTPException,
-                ValueError,
-                TypeError,
-            ):
+            except (discord.NotFound, ValueError, TypeError):
+                # The panel is really gone (or the stored id is unusable): post a new one. Any
+                # other failure (rate limit, 5xx, missing permission) propagates instead, so a
+                # Discord hiccup does not post a fresh panel every minute and orphan the old ones.
                 message = None
 
         if message is None:

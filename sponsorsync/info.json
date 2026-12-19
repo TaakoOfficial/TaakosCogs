@@ -2,7 +2,7 @@
     "$schema": "https://raw.githubusercontent.com/Cog-Creators/Red-DiscordBot/V3/develop/schema/red_cog.schema.json",
     "name": "sponsorsync",
     "author": ["Taako"],
-    "version": "1.0.0",
+    "version": "1.0.1",
     "description": "Provider-neutral sponsor and membership role synchronization with tier mappings, expirations, grace periods, renewals, CSV imports/exports, audit alerts, and safe reconciliation.",
     "install_msg": "SponsorSync loaded. Map your first tier with `[p]sponsorsync tier add <name> <role>`.",
     "short": "Synchronize sponsor membership tiers to Discord roles with grace periods and audits.",

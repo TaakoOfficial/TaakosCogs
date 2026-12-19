@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.2
+
+- Fixed: a transient Discord error while looking up the status panel no longer posts a new panel every minute; a new one is posted only when the old message is really gone.
+
 ## 1.3.1
 
 - Security: server status requests refuse private/loopback/link-local hosts (including via DNS and redirects), so a server address can no longer be used to probe the bot host's internal network.

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.1
+
+- Fixed: findings are remembered only after they were reported, so a failed report is retried instead of being lost; one guild's error no longer stops scheduled scans.
+
 ## 1.2.0
 
 - Added scheduled change-only scans, new/resolved finding reports, channel permission validation, schema migration state, and optional OperationsCenter auditing.

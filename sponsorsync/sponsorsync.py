@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import logging
 import time
 from contextlib import suppress
 from typing import TYPE_CHECKING
@@ -13,9 +14,13 @@ from discord.ext import tasks
 from redbot.core import Config, commands
 
 from .dashboard_integration import DashboardIntegration
+from .guild_pass import each_guild
 
 if TYPE_CHECKING:
     from redbot.core.bot import Red
+
+
+log = logging.getLogger("red.taakoscogs.sponsorsync")
 
 
 class SponsorSync(DashboardIntegration, commands.Cog):
@@ -68,6 +73,7 @@ class SponsorSync(DashboardIntegration, commands.Cog):
         now = self._now()
         grace_seconds = int(data["grace_days"]) * 86400
         added = removed = errors = 0
+        touched: dict[str, int] = {}
         for user_key, record in data["subscribers"].items():
             try:
                 user_id = int(user_key)
@@ -102,20 +108,26 @@ class SponsorSync(DashboardIntegration, commands.Cog):
                 if active and role not in member.roles:
                     await member.add_roles(role, reason="SponsorSync active membership")
                     added += 1
-                    record["last_role_change_at"] = now
+                    touched[user_key] = now
                     await self._alert(
                         guild, f"✅ Added {role.mention} to {member.mention} for tier **{record['tier']}**.", 0x57F287
                     )
                 elif not active and role in member.roles:
                     await member.remove_roles(role, reason="SponsorSync membership expired or revoked")
                     removed += 1
-                    record["last_role_change_at"] = now
+                    touched[user_key] = now
                     await self._alert(
                         guild, f"➖ Removed {role.mention} from {member.mention}; membership is inactive.", 0xED4245
                     )
             except discord.HTTPException:
                 errors += 1
-        await conf.subscribers.set(data["subscribers"])
+        # Merge only what this pass changed. Writing back the whole snapshot taken before the
+        # Discord calls would undo edits and erasures made while it ran.
+        if touched:
+            async with conf.subscribers() as current:
+                for user_key, changed_at in touched.items():
+                    if user_key in current:
+                        current[user_key]["last_role_change_at"] = changed_at
         await conf.last_sync_at.set(now)
         await conf.sync_count.set(int(data["sync_count"]) + 1)
         return added, removed, errors
@@ -128,9 +140,7 @@ class SponsorSync(DashboardIntegration, commands.Cog):
 
     @tasks.loop(hours=1)
     async def sync_loop(self) -> None:
-        for guild in self.bot.guilds:
-            with suppress(discord.HTTPException, RuntimeError):
-                await self._reconcile(guild)
+        await each_guild(self.bot.guilds, self._reconcile, log=log, what="SponsorSync reconcile")
 
     @sync_loop.before_loop
     async def before_sync_loop(self) -> None:

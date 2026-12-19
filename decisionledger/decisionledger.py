@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import csv
 import io
+import logging
 import time
 from contextlib import suppress
 from typing import TYPE_CHECKING, Any
@@ -14,10 +15,14 @@ from discord.ext import tasks
 from redbot.core import Config, commands
 
 from .dashboard_integration import DashboardIntegration
+from .guild_pass import each_guild, restart_later
 from .models import VALID_STATUSES, compact_title, validate_transition
 
 if TYPE_CHECKING:
     from redbot.core.bot import Red
+
+
+log = logging.getLogger("red.taakoscogs.decisionledger")
 
 
 class DecisionLedger(DashboardIntegration, commands.Cog):
@@ -342,40 +347,52 @@ class DecisionLedger(DashboardIntegration, commands.Cog):
     @tasks.loop(hours=1)
     async def reminder_loop(self) -> None:
         now = self._now()
-        for guild in self.bot.guilds:
-            conf = self.config.guild(guild)
-            settings = await conf.all()
-            channel = guild.get_channel(settings["reminder_channel_id"])
-            if not isinstance(channel, discord.TextChannel):
-                continue
-            interval = max(1, int(settings["reminder_interval_hours"])) * 3600
-            if now - int(settings["last_reminder_run_at"]) < interval:
-                continue
-            due = []
-            decisions = settings["decisions"]
-            for item in decisions.values():
-                overdue = item.get("due_at") and item["due_at"] <= now and item["status"] == "accepted"
-                review = item.get("review_due_at") and item["review_due_at"] <= now and item["status"] != "superseded"
-                if (overdue or review) and now - int(item.get("last_reminded_at", 0)) >= interval:
-                    due.append((item, "review due" if review else "implementation overdue"))
-                    item["last_reminded_at"] = now
-            if due:
-                lines = [
-                    f"`#{item['decision_id']}` **{item['title']}** — {reason}"
-                    + (f" · owner <@{item['owner_id']}>" if item.get("owner_id") else "")
-                    for item, reason in due[:20]
-                ]
-                try:
-                    await channel.send(
-                        embed=discord.Embed(title="DecisionLedger reminders", description="\n".join(lines), color=0xFEE75C),
-                        allowed_mentions=discord.AllowedMentions.none(),
-                    )
-                except (discord.Forbidden, discord.HTTPException) as error:
-                    await self._audit(guild, "reminders", "failed", str(error))
-                else:
-                    await conf.decisions.set(decisions)
-                    await self._audit(guild, "reminders", "completed", f"{len(due)} decision(s)")
-            await conf.last_reminder_run_at.set(now)
+        await each_guild(self.bot.guilds, lambda guild: self._remind_guild(guild, now), log=log, what="DecisionLedger reminders")
+
+    @reminder_loop.error
+    async def reminder_loop_error(self, error: BaseException) -> None:
+        log.error("DecisionLedger reminder loop stopped: %s", error)
+        restart_later(self.reminder_loop, log)
+
+    async def _remind_guild(self, guild: discord.Guild, now: int) -> None:
+        conf = self.config.guild(guild)
+        settings = await conf.all()
+        channel = guild.get_channel(settings["reminder_channel_id"])
+        if not isinstance(channel, discord.TextChannel):
+            return
+        interval = max(1, int(settings["reminder_interval_hours"])) * 3600
+        if now - int(settings["last_reminder_run_at"]) < interval:
+            return
+        due = []
+        decisions = settings["decisions"]
+        for item in decisions.values():
+            overdue = item.get("due_at") and item["due_at"] <= now and item["status"] == "accepted"
+            review = item.get("review_due_at") and item["review_due_at"] <= now and item["status"] != "superseded"
+            if (overdue or review) and now - int(item.get("last_reminded_at", 0)) >= interval:
+                due.append((item, "review due" if review else "implementation overdue"))
+        if due:
+            lines = [
+                f"`#{item['decision_id']}` **{item['title']}** — {reason}"
+                + (f" · owner <@{item['owner_id']}>" if item.get("owner_id") else "")
+                for item, reason in due[:20]
+            ]
+            try:
+                await channel.send(
+                    embed=discord.Embed(title="DecisionLedger reminders", description="\n".join(lines), color=0xFEE75C),
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+            except (discord.Forbidden, discord.HTTPException) as error:
+                await self._audit(guild, "reminders", "failed", str(error))
+            else:
+                # Stamp only the reminded decisions on a fresh copy; the snapshot above is stale
+                # after the send and writing it back would undo concurrent edits.
+                async with conf.decisions() as current:
+                    for item, _reason in due:
+                        stored = current.get(str(item["decision_id"]))
+                        if stored is not None:
+                            stored["last_reminded_at"] = now
+                await self._audit(guild, "reminders", "completed", f"{len(due)} decision(s)")
+        await conf.last_reminder_run_at.set(now)
 
     @reminder_loop.before_loop
     async def before_reminder_loop(self) -> None:

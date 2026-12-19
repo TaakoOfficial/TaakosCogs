@@ -2,7 +2,7 @@
     "$schema": "https://raw.githubusercontent.com/Cog-Creators/Red-DiscordBot/V3/develop/schema/red_cog.schema.json",
     "name": "linksentinel",
     "author": ["Taako"],
-    "version": "1.0.1",
+    "version": "1.0.2",
     "description": "Resource link monitoring with scheduled HTTP checks, redirect reporting, TLS certificate expiry checks, channel discovery, recovery notifications, and CSV exports.",
     "install_msg": "LinkSentinel loaded. Set an alert channel with `[p]linksentinel alertchannel`, then add or discover links.",
     "short": "Monitor resource links, redirects, failures, and TLS certificate expiry.",

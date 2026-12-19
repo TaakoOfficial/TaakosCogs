@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.5.2
+
+- Fixed: the temporary-role sweeper no longer erases roles granted while it runs, retries entries that failed, and one bad entry or guild no longer stops it for everyone.
+
 ## 0.5.1 - 2026-08-30
 
 - Added a guild option to hide assigned/not-assigned text in member self-role lists, leaving compact status symbols for mobile layouts.

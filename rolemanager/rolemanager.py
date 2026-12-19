@@ -30,6 +30,7 @@ from .advanced import (
 )
 from .components import RoleButton, RoleManagerView, RoleSelect
 from .dashboard_integration import DashboardIntegration
+from .guild_pass import each_guild, restart_later
 from .reaction_compat import (
     canonical_emoji_key,
     normalize_reaction_bindings,
@@ -1606,59 +1607,72 @@ class RoleManager(DashboardIntegration, commands.Cog):
     async def _temp_sweeper(self) -> None:
         now = self._now_ts()
         all_guilds = await self.config.all_guilds()
-        for guild_id, data in all_guilds.items():
-            pending = data.get("temporary_roles", [])
-            if not pending:
-                continue
-            guild = self.bot.get_guild(guild_id)
-            if guild is None:
-                continue
+        pending_guilds = [(guild_id, data) for guild_id, data in all_guilds.items() if data.get("temporary_roles")]
 
-            keep: list[dict[str, Any]] = []
+        async def sweep(entry: tuple[int, dict[str, Any]]) -> None:
+            await self._sweep_guild(entry[0], list(entry[1]["temporary_roles"]), now)
+
+        await each_guild(pending_guilds, sweep, log=log, what="Temporary role sweep")
+
+    @_temp_sweeper.error
+    async def _temp_sweeper_error(self, error: BaseException) -> None:
+        log.error("Temporary role sweeper stopped: %s", error)
+        restart_later(self._temp_sweeper, log)
+
+    async def _sweep_guild(self, guild_id: int, pending: list[dict[str, Any]], now: float) -> None:
+        guild = self.bot.get_guild(guild_id)
+        if guild is None:
+            return
+        done: list[dict[str, Any]] = []
+        try:
             for item in pending:
-                member = guild.get_member(int(item.get("member_id", 0)))
-                role = guild.get_role(int(item.get("role_id", 0)))
-                expires_at = float(item.get("expires_at", 0))
-                if member is None or role is None or role not in member.roles:
-                    continue
-                if expires_at > now:
-                    keep.append(item)
-                    continue
-                if not self._bot_can_apply_to_member(member, role):
-                    keep.append(item)
-                    continue
                 try:
-                    await member.remove_roles(role, reason="Temporary role expired.")
-                except discord.HTTPException:
-                    keep.append(item)
-                    log.exception(
-                        "Failed to remove expired temporary role %s from %s.",
-                        role.id,
-                        member.id,
-                    )
-                    continue
-                await self._record_role_audit(
-                    guild,
-                    action="temporary_role_expired",
-                    member_id=member.id,
-                    role_ids=[role.id],
-                    actor_id=item.get("granted_by"),
-                    source="temporary-role-sweeper",
-                    detail=str(item.get("reason") or "Temporary assignment expired."),
-                )
-                notice = f"Your temporary **{role.name}** role in **{guild.name}** has expired."
-                if item.get("notify_member"):
-                    with contextlib.suppress(discord.HTTPException):
-                        await member.send(notice)
-                channel = guild.get_channel(int(item.get("notify_channel_id", 0) or 0))
-                if isinstance(channel, discord.TextChannel):
-                    with contextlib.suppress(discord.HTTPException):
-                        await channel.send(
-                            f"Temporary role `{role.name}` expired for {member.mention}.",
-                            allowed_mentions=discord.AllowedMentions(users=False),
-                        )
+                    if await self._expire_temporary_role(guild, item, now):
+                        done.append(item)
+                except Exception:
+                    log.exception("Temporary role entry %r failed; it will be retried", item)
+        finally:
+            # Remove only the entries this pass finished, from a fresh read. Writing back a list
+            # captured before the Discord calls would erase roles granted while the sweep ran.
+            if done:
+                async with self.config.guild_from_id(guild_id).temporary_roles() as current:
+                    current[:] = [item for item in current if item not in done]
 
-            await self.config.guild_from_id(guild_id).temporary_roles.set(keep)
+    async def _expire_temporary_role(self, guild: discord.Guild, item: dict[str, Any], now: float) -> bool:
+        """Expire one entry. Returns True when the entry is finished and should be forgotten."""
+        member = guild.get_member(int(item.get("member_id", 0)))
+        role = guild.get_role(int(item.get("role_id", 0)))
+        expires_at = float(item.get("expires_at", 0))
+        if member is None or role is None or role not in member.roles:
+            return True
+        if expires_at > now or not self._bot_can_apply_to_member(member, role):
+            return False
+        try:
+            await member.remove_roles(role, reason="Temporary role expired.")
+        except discord.HTTPException:
+            log.exception("Failed to remove expired temporary role %s from %s.", role.id, member.id)
+            return False
+        await self._record_role_audit(
+            guild,
+            action="temporary_role_expired",
+            member_id=member.id,
+            role_ids=[role.id],
+            actor_id=item.get("granted_by"),
+            source="temporary-role-sweeper",
+            detail=str(item.get("reason") or "Temporary assignment expired."),
+        )
+        notice = f"Your temporary **{role.name}** role in **{guild.name}** has expired."
+        if item.get("notify_member"):
+            with contextlib.suppress(discord.HTTPException):
+                await member.send(notice)
+        channel = guild.get_channel(int(item.get("notify_channel_id", 0) or 0))
+        if isinstance(channel, discord.TextChannel):
+            with contextlib.suppress(discord.HTTPException):
+                await channel.send(
+                    f"Temporary role `{role.name}` expired for {member.mention}.",
+                    allowed_mentions=discord.AllowedMentions(users=False),
+                )
+        return True
 
     @_temp_sweeper.before_loop
     async def _before_temp_sweeper(self) -> None:

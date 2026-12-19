@@ -2,7 +2,7 @@
     "$schema": "https://raw.githubusercontent.com/Cog-Creators/Red-DiscordBot/V3/develop/schema/red_cog.schema.json",
     "name": "communitypulse",
     "author": ["Taako"],
-    "version": "1.0.0",
+    "version": "1.0.1",
     "description": "Privacy-conscious community health analytics with onboarding funnels, activation, retention cohorts, role adoption, inactivity queues, churn counts, buffered writes, and CSV exports.",
     "install_msg": "CommunityPulse loaded disabled. Review its data statement, then enable it with `[p]communitypulse enable`.",
     "short": "Onboarding, activation, retention, churn, inactivity, and role-adoption analytics.",

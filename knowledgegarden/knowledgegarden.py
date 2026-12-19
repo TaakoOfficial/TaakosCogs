@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import logging
 import time
 from contextlib import suppress
 from typing import TYPE_CHECKING, Any
@@ -14,10 +15,14 @@ from discord.ext import tasks
 from redbot.core import Config, commands
 
 from .dashboard_integration import DashboardIntegration
+from .guild_pass import each_guild, restart_later
 from .search import rank_entries
 
 if TYPE_CHECKING:
     from redbot.core.bot import Red
+
+
+log = logging.getLogger("red.taakoscogs.knowledgegarden")
 
 
 class KnowledgeGarden(DashboardIntegration, commands.Cog):
@@ -172,37 +177,45 @@ class KnowledgeGarden(DashboardIntegration, commands.Cog):
     @tasks.loop(hours=6)
     async def review_loop(self) -> None:
         now = self._now()
-        for guild in self.bot.guilds:
-            conf = self.config.guild(guild)
-            settings = await conf.all()
-            channel = guild.get_channel(settings["review_channel_id"])
-            if not isinstance(channel, discord.TextChannel) or now - int(settings["last_review_notice_at"]) < 86400:
-                continue
-            cutoff = now - int(settings["stale_days"]) * 86400
-            stale = [
-                item
-                for item in settings["entries"].values()
-                if item.get("status") == "published" and int(item.get("last_reviewed_at") or item.get("updated_at", 0)) <= cutoff
-            ]
-            flagged = [
-                item
-                for item in settings["entries"].values()
-                if item.get("status") == "published"
-                and any(value in {"outdated", "unclear"} for value in item.get("feedback", {}).values())
-            ]
-            selected = {item["entry_id"]: item for item in (*flagged, *stale)}
-            if selected:
-                lines = [f"`#{item['entry_id']}` **{item['title']}**" for item in list(selected.values())[:20]]
-                try:
-                    await channel.send(
-                        embed=discord.Embed(title="KnowledgeGarden review queue", description="\n".join(lines), color=0xFEE75C),
-                        allowed_mentions=discord.AllowedMentions.none(),
-                    )
-                except (discord.Forbidden, discord.HTTPException) as error:
-                    await self._audit(guild, "stale review notice", "failed", str(error))
-                else:
-                    await self._audit(guild, "stale review notice", "completed", f"{len(selected)} entries")
-            await conf.last_review_notice_at.set(now)
+        await each_guild(self.bot.guilds, lambda guild: self._review_guild(guild, now), log=log, what="KnowledgeGarden review")
+
+    @review_loop.error
+    async def review_loop_error(self, error: BaseException) -> None:
+        log.error("KnowledgeGarden review loop stopped: %s", error)
+        restart_later(self.review_loop, log)
+
+    async def _review_guild(self, guild: discord.Guild, now: int) -> None:
+        conf = self.config.guild(guild)
+        settings = await conf.all()
+        channel = guild.get_channel(settings["review_channel_id"])
+        if not isinstance(channel, discord.TextChannel) or now - int(settings["last_review_notice_at"]) < 86400:
+            return
+        cutoff = now - int(settings["stale_days"]) * 86400
+        stale = [
+            item
+            for item in settings["entries"].values()
+            if item.get("status") == "published" and int(item.get("last_reviewed_at") or item.get("updated_at", 0)) <= cutoff
+        ]
+        flagged = [
+            item
+            for item in settings["entries"].values()
+            if item.get("status") == "published"
+            and any(value in {"outdated", "unclear"} for value in item.get("feedback", {}).values())
+        ]
+        selected = {item["entry_id"]: item for item in (*flagged, *stale)}
+        if selected:
+            lines = [f"`#{item['entry_id']}` **{item['title']}**" for item in list(selected.values())[:20]]
+            try:
+                await channel.send(
+                    embed=discord.Embed(title="KnowledgeGarden review queue", description="\n".join(lines), color=0xFEE75C),
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+            except (discord.Forbidden, discord.HTTPException) as error:
+                # Do not mark the notice as sent; it is retried on the next pass.
+                await self._audit(guild, "stale review notice", "failed", str(error))
+                return
+            await self._audit(guild, "stale review notice", "completed", f"{len(selected)} entries")
+        await conf.last_review_notice_at.set(now)
 
     @review_loop.before_loop
     async def before_review_loop(self) -> None:
