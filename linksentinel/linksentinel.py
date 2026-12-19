@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import csv
 import io
+import logging
 import re
 import time
 from contextlib import suppress
@@ -17,11 +18,14 @@ from discord.ext import tasks
 from redbot.core import Config, commands
 
 from .dashboard_integration import DashboardIntegration
+from .guild_pass import each_guild, restart_later
 from .url_safety import probe_public, probe_tls_expiry, public_client_session
 
 if TYPE_CHECKING:
     from redbot.core.bot import Red
 
+
+log = logging.getLogger("red.taakoscogs.linksentinel")
 
 URL_RE = re.compile(r"https?://[^\s<>\])}\"']+", re.IGNORECASE)
 
@@ -128,7 +132,7 @@ class LinkSentinel(DashboardIntegration, commands.Cog):
         error = None
         try:
             status_code, final_url = await self._fetch(item["url"], timeout)
-        except (aiohttp.ClientError, asyncio.TimeoutError, RuntimeError, ValueError) as exc:
+        except Exception as exc:  # noqa: BLE001 - any failure is a result for this link, not a reason to abort the scan
             error = f"{type(exc).__name__}: {exc}"[:300]
         elapsed = int((time.monotonic() - started) * 1000)
         tls_expires_at = await self._check_tls(item["url"], timeout) if status_code is not None else None
@@ -192,13 +196,28 @@ class LinkSentinel(DashboardIntegration, commands.Cog):
                 return key, await self._check_link(item, int(settings["timeout_seconds"]))
 
         jobs = [check(key, item) for key, item in links.items() if item.get("enabled", True)]
-        for key, result in await asyncio.gather(*jobs):
+        results = await asyncio.gather(*jobs)
+        # Save first, then alert: a crash while alerting must not repeat the same alerts next scan.
+        # Merge only the check fields so links added, edited or removed during the scan survive.
+        check_fields = (
+            "last_checked_at",
+            "status",
+            "status_code",
+            "final_url",
+            "response_ms",
+            "tls_expires_at",
+            "error",
+            "failures",
+        )
+        async with conf.links() as current:
+            for key, result in results:
+                if key in current:
+                    current[key].update({field: result[field] for field in check_fields})
+        await conf.last_scan_at.set(self._now())
+        for key, result in results:
             checked += 1
             failed += result["status"] == "failed"
             await self._notify_change(guild, links[key], result, int(settings["tls_warning_days"]))
-            links[key] = result
-        await conf.links.set(links)
-        await conf.last_scan_at.set(self._now())
         return checked, failed
 
     @tasks.loop(minutes=15)
@@ -207,10 +226,18 @@ class LinkSentinel(DashboardIntegration, commands.Cog):
             return
         async with self._scan_lock:
             now = self._now()
-            for guild in self.bot.guilds:
+
+            async def scan(guild: discord.Guild) -> None:
                 settings = await self.config.guild(guild).all()
                 if settings["links"] and now - settings["last_scan_at"] >= int(settings["interval_hours"]) * 3600:
                     await self._scan_guild(guild)
+
+            await each_guild(self.bot.guilds, scan, log=log, what="LinkSentinel scan")
+
+    @scheduled_scan.error
+    async def scheduled_scan_error(self, error: BaseException) -> None:
+        log.error("LinkSentinel scan loop stopped: %s", error)
+        restart_later(self.scheduled_scan, log)
 
     @scheduled_scan.before_loop
     async def before_scheduled_scan(self) -> None:

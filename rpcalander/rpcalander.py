@@ -9,7 +9,7 @@ from discord.ext import tasks
 from redbot.core import Config, app_commands, commands
 
 from .dashboard_integration import DashboardIntegration, dashboard_page
-from .file_utils import read_last_posted
+from .guild_pass import each_guild, restart_later
 from .timing_utils import has_already_posted_today
 
 _dashboard_available = True
@@ -578,22 +578,8 @@ class RPCalander(DashboardIntegration, commands.Cog):
     async def cog_load(self):
         """Start the daily update loop without triggering an immediate post."""
         log.debug("Starting cog_load method.")
-        last_posted = read_last_posted()  # Read the last posted timestamp from the file
-
-        # Skip starting the loop if already posted today
-        if last_posted:
-            tz = pytz.timezone("America/Chicago")  # Default timezone
-            last_posted_dt = datetime.fromisoformat(last_posted).astimezone(tz)
-            today = datetime.now(tz).replace(
-                hour=0,
-                minute=0,
-                second=0,
-            )  # Start of today
-
-            if last_posted_dt >= today:
-                log.debug("Already posted today. Skipping loop start.")
-                return
-
+        # Always start. Whether a guild is due is decided per guild inside the loop; skipping the
+        # start because *some* guild posted today meant no guild posted again until the next reload.
         if not self._daily_update_loop.is_running():
             log.debug("Starting daily update loop.")
             self._daily_update_loop.start()
@@ -646,79 +632,87 @@ class RPCalander(DashboardIntegration, commands.Cog):
     async def _daily_update_loop(self) -> None:
         """Task loop to post daily calendar updates at the correct time for each guild."""
         all_guilds = await self._config.all_guilds()
-        for guild_id, guild_settings in all_guilds.items():
-            channel_id = guild_settings.get("channel_id")
-            current_date = guild_settings.get("current_date")
-            time_zone = guild_settings.get("time_zone") or "America/Chicago"
-            embed_color = guild_settings.get("embed_color") or 0x0000FF
-            embed_title = guild_settings.get("embed_title") or "📅 RP Calendar Update"
-            show_footer = guild_settings.get("show_footer", True)
-            last_posted = guild_settings.get("last_posted")
-            if not channel_id or not current_date:
-                continue
-            tz = pytz.timezone(time_zone)
-            now = datetime.now(tz)
-            # Calculate the next post time (00:00 in the configured timezone)
-            if last_posted:
-                try:
-                    last_posted_dt = datetime.fromisoformat(last_posted).astimezone(tz)
-                except RECOVERABLE_EXCEPTIONS:
-                    last_posted_dt = now - timedelta(days=1)
-            else:
-                last_posted_dt = now - timedelta(days=1)
-            next_post_time = last_posted_dt.replace(
-                hour=0,
-                minute=0,
-                second=0,
-                microsecond=0,
-            ) + timedelta(days=1)
-            if now >= next_post_time:
-                try:
-                    current_date_obj = datetime.strptime(
-                        current_date,
-                        "%m-%d-%Y",
-                    ).replace(tzinfo=timezone.utc)
-                except RECOVERABLE_EXCEPTIONS:
-                    current_date_obj = now
-                # Always increment the date by 1 day for the new post
-                new_date_obj = current_date_obj + timedelta(days=1)
-                new_date_str = new_date_obj.strftime("%A %m-%d-%Y")
-                await self._config.guild_from_id(guild_id).current_date.set(
-                    new_date_obj.strftime("%m-%d-%Y"),
-                )
-                await self._config.guild_from_id(guild_id).last_posted.set(
-                    now.isoformat(),
-                )
-                embed = discord.Embed(
-                    title=embed_title,
-                    description=f"Today's date: **{new_date_str}**",
-                    color=discord.Color(embed_color),
-                )
-                if show_footer:
-                    embed.set_footer(
-                        text="RP Calendar by Taako",
-                        icon_url="https://cdn.jsdelivr.net/gh/jdecked/twemoji@v17.0.3/assets/72x72/2600.png",
-                    )
-                channel = self.bot.get_channel(channel_id)
-                if channel:
-                    try:
-                        await channel.send(embed=embed)
+        entries = list(all_guilds.items())
 
-                        # Post moon phase update if enabled
-                        if guild_settings.get("show_moon_phase", False):
-                            guild = self.bot.get_guild(guild_id)
-                            if guild:
-                                await self._post_moon_update(guild)
-                    except RECOVERABLE_EXCEPTIONS as e:
-                        log.error(f"Failed to send daily calendar update: {e}")
+        async def post(entry: tuple[int, dict]) -> None:
+            await self._post_guild_update(*entry)
+
+        await each_guild(entries, post, log=log, what="RP calendar update")
+
+    async def _post_guild_update(self, guild_id: int, guild_settings: dict) -> None:
+        channel_id = guild_settings.get("channel_id")
+        current_date = guild_settings.get("current_date")
+        time_zone = guild_settings.get("time_zone") or "America/Chicago"
+        embed_color = guild_settings.get("embed_color") or 0x0000FF
+        embed_title = guild_settings.get("embed_title") or "📅 RP Calendar Update"
+        show_footer = guild_settings.get("show_footer", True)
+        last_posted = guild_settings.get("last_posted")
+        if not channel_id or not current_date:
+            return
+        tz = pytz.timezone(time_zone)
+        now = datetime.now(tz)
+        # Calculate the next post time (00:00 in the configured timezone)
+        if last_posted:
+            try:
+                last_posted_dt = datetime.fromisoformat(last_posted).astimezone(tz)
+            except RECOVERABLE_EXCEPTIONS:
+                last_posted_dt = now - timedelta(days=1)
+        else:
+            last_posted_dt = now - timedelta(days=1)
+        next_post_time = last_posted_dt.replace(
+            hour=0,
+            minute=0,
+            second=0,
+            microsecond=0,
+        ) + timedelta(days=1)
+        if now < next_post_time:
+            return
+        try:
+            current_date_obj = datetime.strptime(
+                current_date,
+                "%m-%d-%Y",
+            ).replace(tzinfo=timezone.utc)
+        except RECOVERABLE_EXCEPTIONS:
+            current_date_obj = now
+        # Always increment the date by 1 day for the new post
+        new_date_obj = current_date_obj + timedelta(days=1)
+        new_date_str = new_date_obj.strftime("%A %m-%d-%Y")
+        channel = self.bot.get_channel(channel_id)
+        if channel is None:
+            # Not cached yet (or deleted). Leave the date alone so the day is posted once it is.
+            return
+        embed = discord.Embed(
+            title=embed_title,
+            description=f"Today's date: **{new_date_str}**",
+            color=discord.Color(embed_color),
+        )
+        if show_footer:
+            embed.set_footer(
+                text="RP Calendar by Taako",
+                icon_url="https://cdn.jsdelivr.net/gh/jdecked/twemoji@v17.0.3/assets/72x72/2600.png",
+            )
+        await channel.send(embed=embed)
+        # Commit only after the post succeeded, so a failed send is retried instead of skipping a day.
+        guild_conf = self._config.guild_from_id(guild_id)
+        await guild_conf.current_date.set(new_date_obj.strftime("%m-%d-%Y"))
+        await guild_conf.last_posted.set(now.isoformat())
+        if guild_settings.get("show_moon_phase", False):
+            guild = self.bot.get_guild(guild_id)
+            if guild:
+                try:
+                    await self._post_moon_update(guild)
+                except RECOVERABLE_EXCEPTIONS as error:
+                    log.error("Failed to send moon phase update: %s", error)
+
+    @_daily_update_loop.before_loop
+    async def _before_daily_update_loop(self) -> None:
+        await self.bot.wait_until_red_ready()
 
     @_daily_update_loop.error
     async def _daily_update_loop_error(self, error):
         """Handle errors in the daily update loop and restart it if necessary."""
         log.error("Error in daily update loop: %s", error)
-        if not self._daily_update_loop.is_running():
-            log.debug("Restarting daily update loop after error.")
-            self._daily_update_loop.start()
+        restart_later(self._daily_update_loop, log)
 
     @rpca_group_command.command(name="force")
     @commands.admin_or_permissions(administrator=True)

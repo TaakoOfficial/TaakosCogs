@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.1
+
+- Fixed: reminders no longer overwrite decisions edited while the reminder was sending (only the reminded decisions are stamped), and one guild's error no longer stops reminders for the rest.
+
 ## 1.2.0
 
 - Added proposal templates, approval quorum and evidence policies, risk/dependency/supersession relationships, recurring review cycles, overdue/review reminders, schema migration defaults, concurrency-safe ID allocation and imports, and optional OperationsCenter auditing.

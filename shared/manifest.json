@@ -8,5 +8,17 @@
         "linksentinel",
         "messagestudio",
         "welcome"
+    ],
+    "guild_pass.py": [
+        "communitydigest",
+        "communitypulse",
+        "datasteward",
+        "decisionledger",
+        "knowledgegarden",
+        "linksentinel",
+        "rolemanager",
+        "rpcalander",
+        "serverdoctor",
+        "sponsorsync"
     ]
 }

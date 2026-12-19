@@ -2,7 +2,7 @@
     "$schema": "https://raw.githubusercontent.com/Cog-Creators/Red-DiscordBot/V3/develop/schema/red_cog.schema.json",
     "name": "decisionledger",
     "author": ["Taako"],
-    "version": "1.2.0",
+    "version": "1.2.1",
     "description": "An auditable register for proposals, approvals, rejections, implementation ownership, due dates, evidence links, outcomes, lifecycle history, and CSV exports.",
     "install_msg": "Create the first proposal with `[p]decision propose <title> [rationale]`.",
     "short": "Track what was decided, why, who owns it, and what happened.",

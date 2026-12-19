@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.1
+
+- Fixed: a failed review-queue notice is retried on the next pass instead of being suppressed for 24 hours; one guild's error no longer stops the loop.
+
 ## 1.2.0
 
 - Added helpful/outdated/unclear feedback, aliases, stale review notices, review acknowledgements, bounded unanswered-search reporting, schema migrations, concurrency-safe imports, and OperationsCenter auditing.

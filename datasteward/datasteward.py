@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from contextlib import suppress
 from datetime import datetime, timezone
@@ -12,9 +13,13 @@ from discord.ext import tasks
 from redbot.core import Config, commands
 
 from .dashboard_integration import DashboardIntegration
+from .guild_pass import each_guild, restart_later
 
 if TYPE_CHECKING:
     from redbot.core.bot import Red
+
+
+log = logging.getLogger("red.taakoscogs.datasteward")
 
 
 class DataSteward(DashboardIntegration, commands.Cog):
@@ -133,17 +138,24 @@ class DataSteward(DashboardIntegration, commands.Cog):
 
     @tasks.loop(hours=6)
     async def retention_loop(self) -> None:
-        for guild in self.bot.guilds:
-            settings = await self.config.guild(guild).all()
-            if not settings["enabled"] or settings["dry_run"] or not settings["policies"]:
-                continue
-            result = await self._run_guild(guild)
-            await self._log(
-                guild,
-                "DataSteward scheduled retention run",
-                f"Checked {result['channels']} channel(s); deleted {result['deleted']} message(s); "
-                f"protected {result['pinned']} pinned message(s); {result['errors']} error(s).",
-            )
+        await each_guild(self.bot.guilds, self._scheduled_retention, log=log, what="DataSteward retention run")
+
+    @retention_loop.error
+    async def retention_loop_error(self, error: BaseException) -> None:
+        log.error("DataSteward retention loop stopped: %s", error)
+        restart_later(self.retention_loop, log)
+
+    async def _scheduled_retention(self, guild: discord.Guild) -> None:
+        settings = await self.config.guild(guild).all()
+        if not settings["enabled"] or settings["dry_run"] or not settings["policies"]:
+            return
+        result = await self._run_guild(guild)
+        await self._log(
+            guild,
+            "DataSteward scheduled retention run",
+            f"Checked {result['channels']} channel(s); deleted {result['deleted']} message(s); "
+            f"protected {result['pinned']} pinned message(s); {result['errors']} error(s).",
+        )
 
     @retention_loop.before_loop
     async def before_retention_loop(self) -> None:

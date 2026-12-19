@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import logging
 import time
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -14,9 +15,13 @@ from discord.ext import tasks
 from redbot.core import Config, commands
 
 from .dashboard_integration import DashboardIntegration
+from .guild_pass import each_guild
 
 if TYPE_CHECKING:
     from redbot.core.bot import Red
+
+
+log = logging.getLogger("red.taakoscogs.communitypulse")
 
 
 class CommunityPulse(DashboardIntegration, commands.Cog):
@@ -54,6 +59,22 @@ class CommunityPulse(DashboardIntegration, commands.Cog):
         pending = self._pending.pop(guild.id, {})
         if not pending:
             return 0
+        try:
+            return await self._write_pending(guild, pending)
+        except BaseException:
+            # Put the counts back so a failed write is retried instead of losing activity.
+            current = self._pending[guild.id]
+            for user_id, update in pending.items():
+                newer = current.get(user_id)
+                if newer:
+                    newer["count"] += update["count"]
+                    newer["first_at"] = min(newer["first_at"], update["first_at"])
+                    newer["last_at"] = max(newer["last_at"], update["last_at"])
+                else:
+                    current[user_id] = update
+            raise
+
+    async def _write_pending(self, guild: discord.Guild, pending: dict[int, dict[str, int]]) -> int:
         conf = self.config.guild(guild)
         records = await conf.members()
         for user_id, update in pending.items():
@@ -83,11 +104,10 @@ class CommunityPulse(DashboardIntegration, commands.Cog):
 
     async def _flush_all(self) -> None:
         for guild_id in list(self._pending):
-            guild = self.bot.get_guild(guild_id)
-            if guild:
-                await self._flush_guild(guild)
-            else:
+            if self.bot.get_guild(guild_id) is None:
                 self._pending.pop(guild_id, None)
+        guilds = [guild for guild_id in list(self._pending) if (guild := self.bot.get_guild(guild_id))]
+        await each_guild(guilds, self._flush_guild, log=log, what="CommunityPulse flush")
 
     async def red_delete_data_for_user(self, *, requester: str, user_id: int) -> None:
         for pending in self._pending.values():

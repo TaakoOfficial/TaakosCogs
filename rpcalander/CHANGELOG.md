@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.4.2]
+
+- Fixed: the daily post loop is always started (a post made earlier today no longer disables it after a reload), waits until the bot is ready, commits the new date only after the post succeeded (a failed send no longer skips a day), and one guild's error (for example a bad timezone) no longer kills the loop for every guild.
+
 ## [1.4.1] - 2026-08-04
 
 - Removed the legacy runtime `pip` installer and deprecated `pkg_resources` import; Downloader now owns the declared `pytz` dependency.

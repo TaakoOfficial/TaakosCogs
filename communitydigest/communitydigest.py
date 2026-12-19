@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import time
 from collections import Counter
-from contextlib import suppress
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
@@ -14,9 +14,13 @@ from discord.ext import tasks
 from redbot.core import Config, commands
 
 from .dashboard_integration import DashboardIntegration
+from .guild_pass import each_guild, restart_later
 
 if TYPE_CHECKING:
     from redbot.core.bot import Red
+
+
+log = logging.getLogger("red.taakoscogs.communitydigest")
 
 
 URL_RE = re.compile(r"https?://[^\s<>\])}\"']+", re.IGNORECASE)
@@ -165,11 +169,14 @@ class CommunityDigest(DashboardIntegration, commands.Cog):
     async def _send_digest(self, guild: discord.Guild, destination: discord.TextChannel) -> tuple[int, int | None]:
         embeds, total = await self._build(guild)
         last_message_id = None
+        conf = self.config.guild(guild)
         for embed in embeds:
             message = await destination.send(embed=embed)
+            if last_message_id is None:
+                # Count the run as soon as the first part is out, so a failure on a later part does
+                # not make the scheduler re-post the first one every pass.
+                await conf.last_run_at.set(self._now())
             last_message_id = message.id
-        conf = self.config.guild(guild)
-        await conf.last_run_at.set(self._now())
         await conf.last_message_id.set(last_message_id)
         await conf.run_count.set((await conf.run_count()) + 1)
         return total, last_message_id
@@ -177,16 +184,26 @@ class CommunityDigest(DashboardIntegration, commands.Cog):
     @tasks.loop(minutes=30)
     async def digest_loop(self) -> None:
         now = self._now()
-        for guild in self.bot.guilds:
+
+        async def run(guild: discord.Guild) -> None:
             settings = await self.config.guild(guild).all()
             if not settings["enabled"] or not settings["destination_id"]:
-                continue
+                return
             if now - settings["last_run_at"] < int(settings["interval_hours"]) * 3600:
-                continue
+                return
             destination = guild.get_channel(settings["destination_id"])
             if isinstance(destination, discord.TextChannel):
-                with suppress(discord.Forbidden, discord.HTTPException):
+                try:
                     await self._send_digest(guild, destination)
+                except discord.HTTPException as error:
+                    log.warning("Digest for guild %s could not be sent: %s", guild.id, error)
+
+        await each_guild(self.bot.guilds, run, log=log, what="CommunityDigest run")
+
+    @digest_loop.error
+    async def digest_loop_error(self, error: BaseException) -> None:
+        log.error("CommunityDigest loop stopped: %s", error)
+        restart_later(self.digest_loop, log)
 
     @digest_loop.before_loop
     async def before_digest_loop(self) -> None:
