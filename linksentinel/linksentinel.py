@@ -5,14 +5,11 @@ from __future__ import annotations
 import asyncio
 import csv
 import io
-import ipaddress
 import re
-import socket
-import ssl
 import time
 from contextlib import suppress
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urlparse
 
 import aiohttp
 import discord
@@ -20,6 +17,7 @@ from discord.ext import tasks
 from redbot.core import Config, commands
 
 from .dashboard_integration import DashboardIntegration
+from .url_safety import probe_public, probe_tls_expiry, public_client_session
 
 if TYPE_CHECKING:
     from redbot.core.bot import Red
@@ -50,7 +48,8 @@ class LinkSentinel(DashboardIntegration, commands.Cog):
         )
 
     async def cog_load(self) -> None:
-        self.session = aiohttp.ClientSession(headers={"User-Agent": "TaakosCogs-LinkSentinel/1.0"})
+        self.session = public_client_session()
+        self.session.headers["User-Agent"] = "TaakosCogs-LinkSentinel/1.0"
         self.scheduled_scan.start()
 
     def cog_unload(self) -> None:
@@ -112,68 +111,13 @@ class LinkSentinel(DashboardIntegration, commands.Cog):
         return link_id, True
 
     async def _check_tls(self, url: str, timeout: int) -> int | None:
-        parsed = urlparse(url)
-        if parsed.scheme != "https" or not parsed.hostname:
-            return None
-        port = parsed.port or 443
-        context = ssl.create_default_context()
-        writer = None
-        try:
-            _reader, writer = await asyncio.wait_for(
-                asyncio.open_connection(parsed.hostname, port, ssl=context, server_hostname=parsed.hostname),
-                timeout=timeout,
-            )
-            ssl_object = writer.get_extra_info("ssl_object")
-            certificate = ssl_object.getpeercert() if ssl_object else None
-            not_after = certificate.get("notAfter") if certificate else None
-            return int(ssl.cert_time_to_seconds(not_after)) if not_after else None
-        except (OSError, asyncio.TimeoutError, ssl.SSLError, ValueError):
-            return None
-        finally:
-            if writer:
-                writer.close()
-                with suppress(OSError, ssl.SSLError):
-                    await writer.wait_closed()
-
-    async def _validate_public_target(self, url: str) -> None:
-        """Reject local and special-use targets before each request or redirect."""
-        parsed = urlparse(url)
-        hostname = parsed.hostname
-        if not hostname or hostname.casefold() == "localhost":
-            raise ValueError("Local network targets are not allowed")
-        port = parsed.port or (443 if parsed.scheme == "https" else 80)
-        try:
-            addresses = await asyncio.get_running_loop().getaddrinfo(
-                hostname,
-                port,
-                type=socket.SOCK_STREAM,
-            )
-        except OSError as exc:
-            raise ValueError(f"DNS resolution failed: {exc}") from exc
-        for address in addresses:
-            ip = ipaddress.ip_address(address[4][0])
-            if not ip.is_global:
-                raise ValueError(f"Non-public target {ip} is not allowed")
+        return await probe_tls_expiry(url, timeout)
 
     async def _fetch(self, url: str, timeout: int) -> tuple[int, str]:
-        """Fetch with manually validated redirects to prevent redirect-based SSRF."""
+        """Fetch with every redirect hop validated; the connection itself is also checked."""
         if not self.session:
             raise RuntimeError("HTTP session is not ready")
-        current = url
-        client_timeout = aiohttp.ClientTimeout(total=timeout)
-        for _redirect in range(9):
-            await self._validate_public_target(current)
-            async with self.session.get(
-                current,
-                allow_redirects=False,
-                timeout=client_timeout,
-                read_until_eof=False,
-            ) as response:
-                if 300 <= response.status < 400 and response.headers.get("Location"):
-                    current = urljoin(current, response.headers["Location"])
-                    continue
-                return response.status, str(response.url)
-        raise ValueError("Too many redirects")
+        return await probe_public(self.session, url, timeout=aiohttp.ClientTimeout(total=timeout))
 
     async def _check_link(self, item: dict[str, Any], timeout: int) -> dict[str, Any]:
         if not self.session:

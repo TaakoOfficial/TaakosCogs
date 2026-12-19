@@ -10,8 +10,11 @@ import discord
 from redbot.core import commands
 
 from .dashboard_integration import DashboardIntegration
+from .url_safety import fetch_public_bytes, public_client_session
 
 __red_end_user_data_statement__ = "This cog does not persistently store any end user data."
+
+MAX_ASSET_BYTES = 5 * 1024 * 1024
 
 RECOVERABLE_EXCEPTIONS = (
     aiohttp.ClientError,
@@ -52,12 +55,17 @@ class EmojiPorter(DashboardIntegration, commands.Cog):
 
     async def _download_asset(self, url: str) -> bytes:
         """Download an asset from a URL."""
-        async with aiohttp.ClientSession() as session, session.get(url) as response:
-            if response.status == 200:
-                return await response.read()
-            raise aiohttp.ClientError(
-                f"Failed to download asset: HTTP {response.status}",
+        session = public_client_session()
+        try:
+            data, _content_type, _final_url = await fetch_public_bytes(
+                session,
+                url,
+                max_bytes=MAX_ASSET_BYTES,
+                timeout=aiohttp.ClientTimeout(total=30),
             )
+        finally:
+            await session.close()
+        return data
 
     async def _copy_emoji(
         self,

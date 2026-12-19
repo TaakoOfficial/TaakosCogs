@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.1.1]
+
+- Fixed: emoji and sticker downloads now go through the shared outbound URL guard (public hosts only, redirects re-validated, 5 MB cap).
+
 ## [1.1.0] - 2026-07-16
 
 - Added standalone Red-Web-Dashboard integration for viewing visible commands and current server configuration.

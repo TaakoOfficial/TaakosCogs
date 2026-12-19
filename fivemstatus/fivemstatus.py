@@ -17,6 +17,7 @@ from redbot.core import Config, commands
 from redbot.core.utils.chat_formatting import box, pagify
 
 from .dashboard_integration import DashboardIntegration
+from .url_safety import URLSafetyError, public_client_session, validate_public_http_url
 
 if TYPE_CHECKING:
     from redbot.core.bot import Red
@@ -542,6 +543,9 @@ class FiveMStatus(DashboardIntegration, commands.Cog):
         return f"{hour:02d}:{minute:02d}"
 
     async def _session_get_json(self, url: str) -> Any:
+        # Server addresses are user supplied. Reject private hosts here (aiohttp never resolves IP
+        # literals, so this is the only check for them) and never follow redirects.
+        validate_public_http_url(url)
         session = await self._get_session()
         headers = {
             "Accept": "application/json",
@@ -551,7 +555,10 @@ class FiveMStatus(DashboardIntegration, commands.Cog):
             url,
             headers=headers,
             timeout=self.REQUEST_TIMEOUT,
+            allow_redirects=False,
         ) as response:
+            if 300 <= response.status < 400:
+                raise URLSafetyError("The server tried to redirect the status request.")
             if response.status >= 400:
                 raise aiohttp.ClientResponseError(
                     response.request_info,
@@ -564,7 +571,7 @@ class FiveMStatus(DashboardIntegration, commands.Cog):
 
     async def _get_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
-            self._session = aiohttp.ClientSession()
+            self._session = public_client_session()
         return self._session
 
     async def _fetch_server_data(self, server_address: str) -> ServerData:
