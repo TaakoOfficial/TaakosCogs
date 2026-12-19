@@ -428,6 +428,11 @@ class Giveaway(DashboardIntegration, commands.Cog):
                         guild_id,
                     )
 
+            try:
+                await self._retry_announcements(guild, guild_data.get("giveaways", {}), now)
+            except Exception:
+                log.exception("Failed to retry giveaway announcements in guild %s", guild_id)
+
     @giveaway_loop.before_loop
     async def before_giveaway_loop(self) -> None:
         """Wait until the bot is ready before checking giveaways."""
@@ -967,6 +972,9 @@ class Giveaway(DashboardIntegration, commands.Cog):
             winners = self._pick_winners(entrants, int(record.get("winner_count", 1)))
 
             record["status"] = "ended"
+            # False means "ended, winners not yet announced"; the loop retries those. Giveaways
+            # ended before this field existed have no key and are never re-announced.
+            record["announced"] = not announce
             record["ended_at"] = self._now_ts()
             record["entry_count"] = len(entrants)
             record["winner_ids"] = [winner.id for winner in winners]
@@ -976,25 +984,52 @@ class Giveaway(DashboardIntegration, commands.Cog):
 
             await self._edit_giveaway_message(guild, record)
 
-            channel = self._get_text_channel(guild, int(record["channel_id"]))
-            if announce and channel is not None:
-                allowed_mentions = discord.AllowedMentions(
-                    users=True,
-                    roles=False,
-                    everyone=False,
-                )
-                if winners:
-                    mentions = ", ".join(winner.mention for winner in winners)
+            if announce:
+                await self._announce_winners(guild, key, record)
+            return record, winners
+
+    async def _announce_winners(self, guild: discord.Guild, key: str, record: dict[str, Any]) -> bool:
+        """Post the result once, then mark the giveaway announced. Never raises on a Discord failure.
+
+        The record is already saved as ended, so a failed send must not be lost: it stays
+        ``announced = False`` and ``giveaway_loop`` tries again.
+        """
+        channel = self._get_text_channel(guild, int(record["channel_id"]))
+        if channel is not None:
+            winner_ids = record.get("winner_ids") or []
+            try:
+                if winner_ids:
+                    mentions = ", ".join(f"<@{winner_id}>" for winner_id in winner_ids)
                     await channel.send(
                         f"Congratulations {mentions}! You won **{record['prize']}**.",
-                        allowed_mentions=allowed_mentions,
+                        allowed_mentions=discord.AllowedMentions(users=True, roles=False, everyone=False),
                     )
                 else:
-                    await channel.send(
-                        f"The giveaway for **{record['prize']}** ended with no valid entries.",
-                    )
+                    await channel.send(f"The giveaway for **{record['prize']}** ended with no valid entries.")
+            except discord.HTTPException:
+                log.warning("Could not announce giveaway %s in guild %s; will retry", key, guild.id)
+                return False
+        record["announced"] = True
+        async with self.config.guild(guild).giveaways() as stored_giveaways:
+            if key in stored_giveaways:
+                stored_giveaways[key]["announced"] = True
+        return True
 
-            return record, winners
+    async def _retry_announcements(self, guild: discord.Guild, giveaways: dict[str, Any], now: float) -> None:
+        for key, record in giveaways.items():
+            if record.get("status") != "ended" or record.get("announced") is not False:
+                continue
+            if now - float(record.get("ended_at", now)) > 3600:
+                # Give up after an hour so a deleted or locked-down channel is not retried forever.
+                async with self.config.guild(guild).giveaways() as stored_giveaways:
+                    if key in stored_giveaways:
+                        stored_giveaways[key]["announced"] = True
+                continue
+            async with self._get_lock(guild.id, int(key)):
+                # Re-read under the lock: it may have been announced since the snapshot was taken.
+                fresh = (await self.config.guild(guild).giveaways()).get(key)
+                if fresh and fresh.get("status") == "ended" and fresh.get("announced") is False:
+                    await self._announce_winners(guild, key, fresh)
 
     async def _cancel_giveaway(
         self,
