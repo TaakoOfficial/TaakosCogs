@@ -21,5 +21,24 @@
         "serverdoctor",
         "sponsorsync",
         "operationscenter"
+    ],
+    "dashboard_kit.py": [
+        "accessreview",
+        "communitydigest",
+        "communitypulse",
+        "datasteward",
+        "eventcheckin",
+        "forumflow",
+        "linksentinel",
+        "opsroom",
+        "sponsorsync",
+        "staffops",
+        "fable",
+        "fivemstatus",
+        "paranoia",
+        "randomweather",
+        "repboard",
+        "reviewhub",
+        "slashlink"
     ]
 }

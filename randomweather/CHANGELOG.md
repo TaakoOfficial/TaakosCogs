@@ -1,5 +1,9 @@
 # 🌦️ RandomWeather Changelog
 
+## [2.4.2]
+
+- Internal: the dashboard page now uses the shared dashboard helpers (permission check, form and CSRF handling) instead of its own copy. No visible change, except that a numeric 0 or boolean false sent as JSON is now read as "0"/"False" rather than an empty value.
+
 ## [v2.4.1] - 2026-08-04
 
 - Removed the legacy runtime `pip` installer; Downloader now owns the declared `pytz` dependency.

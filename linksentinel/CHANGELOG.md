@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.3
+
+- Internal: the dashboard page now uses the shared dashboard helpers (permission check, form and CSRF handling) instead of its own copy. No visible change, except that a numeric 0 or boolean false sent as JSON is now read as "0"/"False" rather than an empty value.
+
 ## 1.0.2
 
 - Fixed: any error while checking one link or guild no longer aborts the whole scan; results are saved before alerts are sent (no repeat alerts after a crash) and merged so links added or edited during a scan are kept.
