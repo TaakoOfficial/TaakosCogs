@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from contextlib import suppress
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -12,9 +13,13 @@ from discord.ext import tasks
 from redbot.core import Config, commands
 
 from .dashboard_integration import DashboardIntegration
+from .guild_pass import each_guild, restart_later
 
 if TYPE_CHECKING:
     from redbot.core.bot import Red
+
+
+log = logging.getLogger("red.taakoscogs.operationscenter")
 
 
 class OperationsCenter(DashboardIntegration, commands.Cog):
@@ -139,45 +144,56 @@ class OperationsCenter(DashboardIntegration, commands.Cog):
         now = self._now()
         completed = 0
         failed = 0
+        lease_until = now + 300
         async with self._lock(guild.id):
             queue = await conf.retry_queue()
-            retained = []
             selected = []
             for item in queue:
                 if retry_id and item["retry_id"] != retry_id:
-                    retained.append(item)
                     continue
                 if not retry_id and int(item.get("next_attempt_at", 0)) > now:
-                    retained.append(item)
                     continue
-                selected.append(item)
-            await conf.retry_queue.set(retained)
+                if int(item.get("in_flight_until", 0)) > now:
+                    continue  # another pass is handling it
+                # Lease the item instead of removing it: if the bot stops mid-handler the item is
+                # still in the queue and becomes due again once the lease expires.
+                item["in_flight_until"] = lease_until
+                selected.append(dict(item))
+            await conf.retry_queue.set(queue)
         for item in selected:
             target = self.bot.get_cog(item["target_cog"])
             handler = getattr(target, "retry_integration_event", None) if target else None
+            succeeded = True
             try:
                 if handler is None:
                     raise RuntimeError("Target cog is not loaded or does not support retries.")
                 await handler(guild, item["event"], dict(item.get("payload") or {}))
             except Exception as error:  # noqa: BLE001 - retry boundary must isolate partner cogs
+                succeeded = False
                 item["attempts"] = int(item.get("attempts", 0)) + 1
                 item["last_error"] = str(error)[:500]
-                if item["attempts"] < 5:
-                    item["next_attempt_at"] = now + min(3600, 60 * (2 ** item["attempts"]))
-                    async with self._lock(guild.id):
-                        current = await conf.retry_queue()
-                        current.append(item)
-                        await conf.retry_queue.set(current[-100:])
-                failed += 1
-            else:
+                item["next_attempt_at"] = now + min(3600, 60 * (2 ** item["attempts"]))
+            item.pop("in_flight_until", None)
+            async with self._lock(guild.id):
+                current = await conf.retry_queue()
+                remaining = [queued for queued in current if queued["retry_id"] != item["retry_id"]]
+                if not succeeded and item["attempts"] < 5:
+                    remaining.append(item)
+                await conf.retry_queue.set(remaining[-100:])
+            if succeeded:
                 completed += 1
+            else:
+                failed += 1
         return completed, failed
 
     @tasks.loop(minutes=1)
     async def retry_loop(self) -> None:
-        for guild in self.bot.guilds:
-            with suppress(Exception):
-                await self._process_retries(guild)
+        await each_guild(self.bot.guilds, self._process_retries, log=log, what="OperationsCenter retry pass")
+
+    @retry_loop.error
+    async def retry_loop_error(self, error: BaseException) -> None:
+        log.error("OperationsCenter retry loop stopped: %s", error)
+        restart_later(self.retry_loop, log)
 
     @retry_loop.before_loop
     async def before_retry_loop(self) -> None:

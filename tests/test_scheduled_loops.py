@@ -125,3 +125,123 @@ def test_temp_sweeper_keeps_roles_granted_during_the_sweep(tmp_path) -> None:
         return await config.guild_from_id(1).temporary_roles()
 
     assert asyncio.run(scenario()) == [granted_meanwhile]
+
+
+# --- operationscenter retry queue and giveaway announcements ------------------------------------
+
+
+def _ops_cog(tmp_path: Path, handler):
+    from operationscenter.operationscenter import OperationsCenter
+
+    config = make_config(tmp_path, retry_queue=[], next_retry_id=1)
+    cog = object.__new__(OperationsCenter)
+    cog.config = config
+    cog._locks = {}
+    target = SimpleNamespace(retry_integration_event=handler)
+    cog.bot = SimpleNamespace(get_cog=lambda _name: target)
+    cog._now = lambda: 1_000
+    return cog, config
+
+
+def _queued(retry_id: int = 1) -> dict:
+    return {
+        "retry_id": retry_id,
+        "target_cog": "Partner",
+        "event": "e",
+        "payload": {},
+        "attempts": 0,
+        "next_attempt_at": 0,
+        "last_error": "",
+        "created_at": 0,
+    }
+
+
+def test_retry_item_stays_queued_while_its_handler_runs(tmp_path) -> None:
+    seen_during: list[list[dict]] = []
+    holder: dict = {}
+
+    async def handler(_guild, _event, _payload) -> None:
+        seen_during.append(await holder["config"].guild_from_id(1).retry_queue())
+
+    cog, config = _ops_cog(tmp_path, handler)
+    holder["config"] = config
+
+    async def scenario():
+        await config.guild_from_id(1).retry_queue.set([_queued()])
+        counts = await cog._process_retries(SimpleNamespace(id=1))
+        return counts, await config.guild_from_id(1).retry_queue()
+
+    counts, after = asyncio.run(scenario())
+    assert counts == (1, 0)
+    assert after == []
+    # A crash at this point would have kept the item: it was still queued, leased, during the call.
+    assert [item["retry_id"] for item in seen_during[0]] == [1]
+    assert seen_during[0][0]["in_flight_until"] > 1_000
+
+
+def test_failed_retry_is_rescheduled_and_leased_item_is_skipped(tmp_path) -> None:
+    async def handler(_guild, _event, _payload) -> None:
+        raise RuntimeError("partner down")
+
+    cog, config = _ops_cog(tmp_path, handler)
+
+    async def scenario():
+        leased = {**_queued(2), "in_flight_until": 5_000}
+        await config.guild_from_id(1).retry_queue.set([_queued(1), leased])
+        counts = await cog._process_retries(SimpleNamespace(id=1))
+        return counts, await config.guild_from_id(1).retry_queue()
+
+    counts, queue = asyncio.run(scenario())
+    assert counts == (0, 1)  # the leased item belongs to another pass
+    by_id = {item["retry_id"]: item for item in queue}
+    assert by_id[1]["attempts"] == 1
+    assert by_id[1]["next_attempt_at"] > 1_000
+    assert "in_flight_until" not in by_id[1]
+    assert by_id[2]["in_flight_until"] == 5_000
+
+
+def test_giveaway_announcement_failure_is_retried_not_lost(tmp_path) -> None:
+    from giveaway.giveaway import Giveaway
+
+    config = make_config(tmp_path, giveaways={})
+    cog = object.__new__(Giveaway)
+    cog.config = config
+    cog._giveaway_locks = {}
+    channel = MagicMock(spec=discord.TextChannel)
+    channel.send = AsyncMock(side_effect=discord.HTTPException(MagicMock(status=500), "boom"))
+    guild = SimpleNamespace(id=1, get_channel=lambda _id: channel)
+    record = {"status": "ended", "announced": False, "ended_at": 1_000, "channel_id": 9, "prize": "Cake", "winner_ids": [7]}
+
+    async def scenario():
+        await config.guild_from_id(1).giveaways.set({"55": record})
+        await cog._retry_announcements(guild, {"55": record}, 1_100)
+        first = (await config.guild_from_id(1).giveaways())["55"]["announced"]
+        channel.send = AsyncMock()
+        await cog._retry_announcements(guild, {"55": record}, 1_200)
+        second = (await config.guild_from_id(1).giveaways())["55"]["announced"]
+        await cog._retry_announcements(guild, {"55": record}, 1_300)  # already announced: no resend
+        return first, second, channel.send.await_count
+
+    first, second, sends = asyncio.run(scenario())
+    assert (first, second, sends) == (False, True, 1)
+
+
+def test_giveaway_announcement_is_abandoned_after_an_hour(tmp_path) -> None:
+    from giveaway.giveaway import Giveaway
+
+    config = make_config(tmp_path, giveaways={})
+    cog = object.__new__(Giveaway)
+    cog.config = config
+    cog._giveaway_locks = {}
+    channel = MagicMock(spec=discord.TextChannel)
+    channel.send = AsyncMock()
+    guild = SimpleNamespace(id=1, get_channel=lambda _id: channel)
+    record = {"status": "ended", "announced": False, "ended_at": 0, "channel_id": 9, "prize": "Cake", "winner_ids": []}
+
+    async def scenario():
+        await config.guild_from_id(1).giveaways.set({"55": record})
+        await cog._retry_announcements(guild, {"55": record}, 4_000)
+        return (await config.guild_from_id(1).giveaways())["55"]["announced"]
+
+    assert asyncio.run(scenario()) is True
+    channel.send.assert_not_awaited()

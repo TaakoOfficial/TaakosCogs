@@ -19,6 +19,7 @@
         "rolemanager",
         "rpcalander",
         "serverdoctor",
-        "sponsorsync"
+        "sponsorsync",
+        "operationscenter"
     ]
 }

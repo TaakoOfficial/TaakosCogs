@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.1
+
+- Fixed: if the winners announcement fails to send (rate limit, 5xx), it is now retried every 30 seconds for up to an hour instead of being lost after the giveaway was already marked ended. Announcement failures no longer surface as errors from the end command.
+
 ## 1.2.0 - 2026-07-16
 
 - Reorganized the dashboard into responsive Overview, Create, and Manage tabs that remain selected after form submissions.
