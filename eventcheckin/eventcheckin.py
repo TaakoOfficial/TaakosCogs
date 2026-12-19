@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-import asyncio
+import copy
 import csv
 import io
+import logging
 import time
 from contextlib import suppress
 from datetime import datetime, timedelta, timezone
@@ -17,9 +18,14 @@ from redbot.core import Config, commands
 
 from .calendar_utils import build_calendar
 from .dashboard_integration import DashboardIntegration
+from .locked_store import LockedStore, MissingError, Tx
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from redbot.core.bot import Red
+
+log = logging.getLogger("red.taakoscogs.eventcheckin")
 
 
 class EventControls(discord.ui.View):
@@ -63,34 +69,26 @@ class EventCheckin(DashboardIntegration, commands.Cog):
             templates={},
             events={},
         )
-        self._locks: dict[int, asyncio.Lock] = {}
-
-    def _lock(self, guild_id: int) -> asyncio.Lock:
-        if not hasattr(self, "_locks"):
-            self._locks = {}
-        return self._locks.setdefault(guild_id, asyncio.Lock())
+        self.store = LockedStore(self.config, "events", counter="next_event_id")
 
     async def cog_load(self) -> None:
-        for guild_id in await self.config.all_guilds():
-            conf = self.config.guild_from_id(guild_id)
-            events = await conf.events()
-            changed = False
-            for event in events.values():
-                defaults = {
-                    "duration_minutes": 60,
-                    "scheduled_event_id": None,
-                    "recurrence_group": None,
-                    "source_type": "manual",
-                    "source_id": None,
-                    "cancel_reason": "",
-                }
+        defaults = {
+            "duration_minutes": 60,
+            "scheduled_event_id": None,
+            "recurrence_group": None,
+            "source_type": "manual",
+            "source_id": None,
+            "cancel_reason": "",
+        }
+
+        def fill_defaults(tx: Tx) -> None:
+            for event in tx.items.values():
                 for key, value in defaults.items():
-                    if key not in event:
-                        event[key] = value
-                        changed = True
-            if changed:
-                await conf.events.set(events)
-            await conf.schema_version.set(self.SCHEMA_VERSION)
+                    event.setdefault(key, value)
+
+        await self.store.edit(None, fill_defaults)
+        for guild_id in await self.config.all_guilds():
+            await self.config.guild_from_id(guild_id).schema_version.set(self.SCHEMA_VERSION)
         self.bot.add_view(EventControls(self))
         self.event_loop.start()
 
@@ -102,23 +100,27 @@ class EventCheckin(DashboardIntegration, commands.Cog):
         return int(time.time())
 
     async def _event(self, guild: discord.Guild, event_id: int) -> tuple[dict[str, Any], dict[str, Any]]:
-        events = await self.config.guild(guild).events()
+        """Return a read-only snapshot of all events and one event. Edit through ``_mutate``."""
+        events = await self.store.read(guild.id)
         event = events.get(str(event_id))
         if not event:
             raise commands.BadArgument("Event not found.")
         return events, event
 
-    async def _event_for_message(
-        self, guild: discord.Guild, message_id: int
-    ) -> tuple[dict[str, Any], dict[str, Any]] | tuple[None, None]:
-        events = await self.config.guild(guild).events()
-        event = next((item for item in events.values() if item.get("message_id") == message_id), None)
-        return (events, event) if event else (None, None)
+    async def _mutate(self, guild: discord.Guild, event_id: int, fn: Callable[[dict[str, Any]], Any]) -> dict[str, Any]:
+        """Edit one event atomically, stamp ``updated_at`` and return a snapshot of it.
 
-    async def _save(self, guild: discord.Guild, events: dict[str, Any], event: dict[str, Any]) -> None:
-        event["updated_at"] = self._now()
-        events[str(event["event_id"])] = event
-        await self.config.guild(guild).events.set(events)
+        ``fn`` is synchronous and runs under the guild lock, so do Discord work afterwards.
+        """
+
+        def apply(event: dict[str, Any]) -> None:
+            fn(event)
+            event["updated_at"] = self._now()
+
+        try:
+            return await self.store.update(guild.id, event_id, apply)
+        except MissingError as error:
+            raise commands.BadArgument("Event not found.") from error
 
     async def _audit(self, guild: discord.Guild, action: str, status: str, detail: str = "") -> None:
         operations = self.bot.get_cog("OperationsCenter")
@@ -195,113 +197,124 @@ class EventCheckin(DashboardIntegration, commands.Cog):
         if not interaction.guild or not interaction.message or not isinstance(interaction.user, discord.Member):
             await interaction.response.send_message("This event control only works in a server.", ephemeral=True)
             return
-        events, event = await self._event_for_message(interaction.guild, interaction.message.id)
-        if not event or events is None:
-            await interaction.response.send_message("This event is no longer tracked.", ephemeral=True)
-            return
-        if event["status"] != "open":
-            await interaction.response.send_message("Registration for this event is closed.", ephemeral=True)
-            return
-        attendees = event.setdefault("attendees", {})
-        key = str(interaction.user.id)
-        current = attendees.get(key)
-        response = ""
-        promoted_id = None
-        if action == "rsvp":
-            if current and current.get("status") == "checked_in":
-                await interaction.response.send_message("You are already checked in.", ephemeral=True)
-                return
-            going = sum(record.get("status") in {"going", "checked_in"} for record in attendees.values())
-            capacity = int(event.get("capacity") or 0)
-            status = (
-                "waitlist" if capacity and going >= capacity and (not current or current.get("status") != "going") else "going"
-            )
-            attendees[key] = {
-                "user_id": interaction.user.id,
-                "status": status,
-                "registered_at": current.get("registered_at", self._now()) if current else self._now(),
-                "checked_in_at": current.get("checked_in_at") if current else None,
-                "promoted_at": current.get("promoted_at") if current else None,
-                "staff_actor_id": None,
-            }
-            response = "You are registered." if status == "going" else "The event is full; you joined the waitlist."
-        elif action == "withdraw":
-            if not current or current.get("status") not in {"going", "waitlist"}:
-                response = "You do not have an active RSVP."
-            else:
+        conf = self.config.guild(interaction.guild)
+        early_minutes = int(await conf.checkin_early_minutes())
+        late_minutes = int(await conf.checkin_late_minutes())
+        message_id = interaction.message.id
+        user_id = interaction.user.id
+        key = str(user_id)
+
+        def apply(tx: Tx) -> tuple[str, int | None, dict[str, Any] | None]:
+            # Runs under the guild lock: the capacity check and the write cannot interleave.
+            now = self._now()
+            event = next((item for item in tx.items.values() if item.get("message_id") == message_id), None)
+            if not event:
+                return "This event is no longer tracked.", None, None
+            if event["status"] != "open":
+                return "Registration for this event is closed.", None, None
+            attendees = event.setdefault("attendees", {})
+            current = attendees.get(key)
+            promoted_id = None
+            if action == "rsvp":
+                if current and current.get("status") == "checked_in":
+                    return "You are already checked in.", None, None
+                going = sum(record.get("status") in {"going", "checked_in"} for record in attendees.values())
+                capacity = int(event.get("capacity") or 0)
+                status = (
+                    "waitlist"
+                    if capacity and going >= capacity and (not current or current.get("status") != "going")
+                    else "going"
+                )
+                attendees[key] = {
+                    "user_id": user_id,
+                    "status": status,
+                    "registered_at": current.get("registered_at", now) if current else now,
+                    "checked_in_at": current.get("checked_in_at") if current else None,
+                    "promoted_at": current.get("promoted_at") if current else None,
+                    "staff_actor_id": None,
+                }
+                response = "You are registered." if status == "going" else "The event is full; you joined the waitlist."
+            elif action == "withdraw":
+                if not current or current.get("status") not in {"going", "waitlist"}:
+                    return "You do not have an active RSVP.", None, None
                 was_going = current.get("status") == "going"
                 current["status"] = "withdrawn"
-                current["withdrawn_at"] = self._now()
+                current["withdrawn_at"] = now
                 promoted_id = self._promote(event) if was_going else None
                 response = "Your RSVP was withdrawn."
-        else:
-            early = event["starts_at"] - int(await self.config.guild(interaction.guild).checkin_early_minutes()) * 60
-            late = event["starts_at"] + int(await self.config.guild(interaction.guild).checkin_late_minutes()) * 60
-            if not current or current.get("status") != "going":
-                response = "You must have a confirmed RSVP before checking in."
-            elif not early <= self._now() <= late:
-                response = f"Check-in is available from <t:{early}:F> through <t:{late}:F>."
             else:
-                current["checked_in_at"] = self._now()
+                early = event["starts_at"] - early_minutes * 60
+                late = event["starts_at"] + late_minutes * 60
+                if not current or current.get("status") != "going":
+                    return "You must have a confirmed RSVP before checking in.", None, None
+                if not early <= now <= late:
+                    return f"Check-in is available from <t:{early}:F> through <t:{late}:F>.", None, None
+                current["checked_in_at"] = now
                 current["status"] = "checked_in"
                 response = "You are checked in."
-        await self._save(interaction.guild, events, event)
+            event["updated_at"] = now
+            return response, promoted_id, copy.deepcopy(event)
+
+        response, promoted_id, snapshot = await self.store.edit(interaction.guild.id, apply)
+        # The lock is released: Discord calls happen only from here on.
         await interaction.response.send_message(
             response + (f" <@{promoted_id}> was promoted from the waitlist." if promoted_id else ""), ephemeral=True
         )
-        await self._refresh(interaction.guild, event)
+        if snapshot:
+            await self._refresh(interaction.guild, snapshot)
 
     async def red_delete_data_for_user(self, *, requester: str, user_id: int) -> None:
-        for guild_id in await self.config.all_guilds():
-            conf = self.config.guild_from_id(guild_id)
-            events = await conf.events()
-            changed = False
-            for event in events.values():
+        def scrub(tx: Tx) -> None:
+            for event in tx.items.values():
                 if event.get("created_by") == user_id:
                     event["created_by"] = None
-                    changed = True
                 if event.get("finalized_by") == user_id:
                     event["finalized_by"] = None
-                    changed = True
                 if event.get("attendees", {}).pop(str(user_id), None):
                     self._promote(event)
-                    changed = True
                 for attendee in event.get("attendees", {}).values():
                     if attendee.get("staff_actor_id") == user_id:
                         attendee["staff_actor_id"] = None
-                        changed = True
-            if changed:
-                await conf.events.set(events)
+
+        await self.store.edit(None, scrub)
 
     @tasks.loop(minutes=5)
     async def event_loop(self) -> None:
-        now = self._now()
         for guild in self.bot.guilds:
-            conf = self.config.guild(guild)
-            events = await conf.events()
-            changed = False
-            reminder_minutes = int(await conf.reminder_minutes())
-            for event in events.values():
+            try:
+                await self._send_due_reminders(guild)
+            except Exception:  # one failing guild must not stop reminders for the rest
+                log.exception("Reminder pass failed for guild %s", guild.id)
+
+    async def _send_due_reminders(self, guild: discord.Guild) -> None:
+        now = self._now()
+        reminder_minutes = int(await self.config.guild(guild).reminder_minutes())
+
+        def claim_due(tx: Tx) -> list[dict[str, Any]]:
+            due: list[dict[str, Any]] = []
+            for event in tx.items.values():
                 if event["status"] != "open" or event.get("reminder_sent_at"):
                     continue
                 if now >= event["starts_at"] - reminder_minutes * 60:
-                    channel = guild.get_channel(event.get("channel_id"))
-                    going_ids = [
-                        record["user_id"] for record in event.get("attendees", {}).values() if record.get("status") == "going"
-                    ]
-                    if isinstance(channel, discord.TextChannel):
-                        mentions = " ".join(f"<@{user_id}>" for user_id in going_ids[:50])
-                        with suppress(discord.HTTPException):
-                            await channel.send(
-                                (
-                                    f"{mentions}\n**{event['title']}** starts "
-                                    f"<t:{event['starts_at']}:R>. Check in from the event panel."
-                                ).strip()
-                            )
                     event["reminder_sent_at"] = now
-                    changed = True
-            if changed:
-                await conf.events.set(events)
+                    due.append(copy.deepcopy(event))
+            return due
+
+        # Claim under the lock, send after it is released. A failed send is not retried, which
+        # is the right trade for a reminder; the old loop held a stale copy across the sends and
+        # could erase RSVPs made while it was posting.
+        for event in await self.store.edit(guild.id, claim_due):
+            channel = guild.get_channel(event.get("channel_id"))
+            if not isinstance(channel, discord.TextChannel):
+                continue
+            going_ids = [record["user_id"] for record in event.get("attendees", {}).values() if record.get("status") == "going"]
+            mentions = " ".join(f"<@{user_id}>" for user_id in going_ids[:50])
+            with suppress(discord.HTTPException):
+                await channel.send(
+                    (
+                        f"{mentions}\n**{event['title']}** starts <t:{event['starts_at']}:R>. Check in from the event panel."
+                    ).strip()
+                )
 
     @event_loop.before_loop
     async def before_event_loop(self) -> None:
@@ -327,11 +340,10 @@ class EventCheckin(DashboardIntegration, commands.Cog):
             raise commands.BadArgument("Capacity must be between 0 and 10,000.")
         if not 1 <= duration_minutes <= 10080:
             raise commands.BadArgument("Duration must be between 1 and 10,080 minutes.")
-        conf = self.config.guild(guild)
-        async with self._lock(getattr(guild, "id", 0)):
-            event_id = int(await conf.next_event_id())
-            now = self._now()
-            event = {
+        now = self._now()
+
+        def make(event_id: int) -> dict[str, Any]:
+            return {
                 "event_id": event_id,
                 "title": title[:200],
                 "description": description[:2000],
@@ -355,11 +367,8 @@ class EventCheckin(DashboardIntegration, commands.Cog):
                 "source_id": source_id,
                 "attendees": {},
             }
-            events = await conf.events()
-            events[str(event_id)] = event
-            await conf.events.set(events)
-            await conf.next_event_id.set(event_id + 1)
-        return event
+
+        return await self.store.add(guild.id, make)
 
     @commands.hybrid_group(name="eventcheckin", aliases=["checkinevent"], invoke_without_command=True)
     @commands.guild_only()
@@ -424,21 +433,22 @@ class EventCheckin(DashboardIntegration, commands.Cog):
         destination = channel or ctx.channel
         if not isinstance(destination, discord.TextChannel):
             raise commands.BadArgument("Choose a text channel.")
-        events, event = await self._event(ctx.guild, event_id)
-        event["status"] = "open"
-        message = await destination.send(embed=self._embed(event), view=EventControls(self))
-        event["channel_id"] = destination.id
-        event["message_id"] = message.id
-        await self._save(ctx.guild, events, event)
+        _events, current = await self._event(ctx.guild, event_id)
+        message = await destination.send(embed=self._embed({**current, "status": "open"}), view=EventControls(self))
+
+        def apply(event: dict[str, Any]) -> None:
+            event["status"] = "open"
+            event["channel_id"] = destination.id
+            event["message_id"] = message.id
+
+        await self._mutate(ctx.guild, event_id, apply)
         await ctx.send(f"Event panel posted: {message.jump_url}")
 
     @event_checkin.command(name="location")
     @commands.admin_or_permissions(manage_events=True)
     async def location(self, ctx: commands.Context, event_id: int, *, location: str) -> None:
         """Set an event location or joining instruction."""
-        events, event = await self._event(ctx.guild, event_id)
-        event["location"] = location[:500]
-        await self._save(ctx.guild, events, event)
+        event = await self._mutate(ctx.guild, event_id, lambda item: item.__setitem__("location", location[:500]))
         await self._refresh(ctx.guild, event)
         await ctx.send("Event location updated.")
 
@@ -446,9 +456,7 @@ class EventCheckin(DashboardIntegration, commands.Cog):
     @commands.admin_or_permissions(manage_events=True)
     async def duration(self, ctx: commands.Context, event_id: int, minutes: commands.Range[int, 1, 10080]) -> None:
         """Set an event duration in minutes."""
-        events, event = await self._event(ctx.guild, event_id)
-        event["duration_minutes"] = int(minutes)
-        await self._save(ctx.guild, events, event)
+        event = await self._mutate(ctx.guild, event_id, lambda item: item.__setitem__("duration_minutes", int(minutes)))
         await self._refresh(ctx.guild, event)
         await ctx.send(f"Event duration set to {minutes} minutes.")
 
@@ -469,24 +477,26 @@ class EventCheckin(DashboardIntegration, commands.Cog):
         self, ctx: commands.Context, event_id: int, interval_days: commands.Range[int, 1, 365], count: commands.Range[int, 1, 52]
     ) -> None:
         """Create recurring draft copies of an event."""
-        _events, source = await self._event(ctx.guild, event_id)
-        conf = self.config.guild(ctx.guild)
-        async with self._lock(ctx.guild.id):
-            next_id = int(await conf.next_event_id())
-            group = source.get("recurrence_group") or f"{ctx.guild.id}:{event_id}:{self._now()}"
-            created: list[int] = []
-            events = await conf.events()
+        group_seed = f"{ctx.guild.id}:{event_id}:{self._now()}"
+
+        def clone_series(tx: Tx) -> list[int]:
+            source = tx.items.get(str(event_id))
+            if source is None:
+                raise MissingError(str(event_id))
+            group = source.get("recurrence_group") or group_seed
             source["recurrence_group"] = group
-            events[str(event_id)] = source
+            created_ids: list[int] = []
             for occurrence in range(1, int(count) + 1):
-                clone = {
-                    **source,
-                    "event_id": next_id,
+                new_id = tx.new_id()
+                now = self._now()
+                tx.items[str(new_id)] = {
+                    **copy.deepcopy(source),
+                    "event_id": new_id,
                     "starts_at": int(source["starts_at"]) + int(interval_days) * 86400 * occurrence,
                     "status": "draft",
                     "created_by": ctx.author.id,
-                    "created_at": self._now(),
-                    "updated_at": self._now(),
+                    "created_at": now,
+                    "updated_at": now,
                     "channel_id": None,
                     "message_id": None,
                     "scheduled_event_id": None,
@@ -496,11 +506,13 @@ class EventCheckin(DashboardIntegration, commands.Cog):
                     "attendees": {},
                     "recurrence_group": group,
                 }
-                events[str(next_id)] = clone
-                created.append(next_id)
-                next_id += 1
-            await conf.events.set(events)
-            await conf.next_event_id.set(next_id)
+                created_ids.append(new_id)
+            return created_ids
+
+        try:
+            created = await self.store.edit(ctx.guild.id, clone_series)
+        except MissingError as error:
+            raise commands.BadArgument("Event not found.") from error
         await ctx.send(f"Created {len(created)} recurring drafts: {', '.join(f'#{item}' for item in created)}.")
 
     @event_checkin.group(name="template", invoke_without_command=True)
@@ -553,10 +565,12 @@ class EventCheckin(DashboardIntegration, commands.Cog):
             duration_minutes=int(template["duration_minutes"]),
             source_type="template",
         )
-        events, stored = await self._event(ctx.guild, event["event_id"])
-        stored["location"] = template.get("location", "")
-        stored["reward_role_id"] = template.get("reward_role_id")
-        await self._save(ctx.guild, events, stored)
+
+        def apply_template(item: dict[str, Any]) -> None:
+            item["location"] = template.get("location", "")
+            item["reward_role_id"] = template.get("reward_role_id")
+
+        await self._mutate(ctx.guild, event["event_id"], apply_template)
         await ctx.send(f"Created EventCheckin draft **#{event['event_id']}** from `{name.casefold()}`.")
 
     @event_checkin.command(name="calendar")
@@ -576,7 +590,7 @@ class EventCheckin(DashboardIntegration, commands.Cog):
     @commands.bot_has_permissions(manage_events=True)
     async def discord_event(self, ctx: commands.Context, event_id: int) -> None:
         """Create a native Discord scheduled event from an EventCheckin event."""
-        events, event = await self._event(ctx.guild, event_id)
+        _events, event = await self._event(ctx.guild, event_id)
         if event.get("scheduled_event_id"):
             raise commands.BadArgument("This event already has a stored Discord scheduled-event ID.")
         if not event.get("location"):
@@ -596,8 +610,7 @@ class EventCheckin(DashboardIntegration, commands.Cog):
             reason=f"EventCheckin event #{event_id} created by {ctx.author}",
             **create_options,
         )
-        event["scheduled_event_id"] = scheduled.id
-        await self._save(ctx.guild, events, event)
+        await self._mutate(ctx.guild, event_id, lambda item: item.__setitem__("scheduled_event_id", scheduled.id))
         await ctx.send(f"Created Discord scheduled event **{scheduled.name}** (`{scheduled.id}`).")
 
     @event_checkin.command(name="rewardrole")
@@ -606,22 +619,22 @@ class EventCheckin(DashboardIntegration, commands.Cog):
         """Set a role awarded to checked-in attendees when finalized."""
         if role and (role.managed or role >= ctx.guild.me.top_role):
             raise commands.BadArgument("Choose a role the bot can manage.")
-        events, event = await self._event(ctx.guild, event_id)
-        event["reward_role_id"] = role.id if role else None
-        await self._save(ctx.guild, events, event)
+        await self._mutate(ctx.guild, event_id, lambda item: item.__setitem__("reward_role_id", role.id if role else None))
         await ctx.send(f"Reward role set to {role.mention}." if role else "Reward role cleared.")
 
     @event_checkin.command(name="checkin")
     @commands.admin_or_permissions(manage_events=True)
     async def staff_checkin(self, ctx: commands.Context, event_id: int, member: discord.Member) -> None:
         """Check in an attendee manually."""
-        events, event = await self._event(ctx.guild, event_id)
-        record = event.setdefault("attendees", {}).setdefault(
-            str(member.id),
-            {"user_id": member.id, "registered_at": self._now(), "promoted_at": None},
-        )
-        record.update(status="checked_in", checked_in_at=self._now(), staff_actor_id=ctx.author.id)
-        await self._save(ctx.guild, events, event)
+
+        def apply(item: dict[str, Any]) -> None:
+            record = item.setdefault("attendees", {}).setdefault(
+                str(member.id),
+                {"user_id": member.id, "registered_at": self._now(), "promoted_at": None},
+            )
+            record.update(status="checked_in", checked_in_at=self._now(), staff_actor_id=ctx.author.id)
+
+        event = await self._mutate(ctx.guild, event_id, apply)
         await self._refresh(ctx.guild, event)
         await ctx.send(f"Checked in {member.mention}.")
 
@@ -642,25 +655,36 @@ class EventCheckin(DashboardIntegration, commands.Cog):
     @commands.admin_or_permissions(manage_events=True)
     async def finalize(self, ctx: commands.Context, event_id: int) -> None:
         """Close registration, mark unarrived RSVPs as no-shows, and award a role."""
-        events, event = await self._event(ctx.guild, event_id)
         checked = no_shows = rewards = errors = 0
-        role = ctx.guild.get_role(event.get("reward_role_id")) if event.get("reward_role_id") else None
-        for record in event.get("attendees", {}).values():
-            if record.get("checked_in_at"):
-                record["status"] = "checked_in"
-                checked += 1
-                member = ctx.guild.get_member(record["user_id"])
-                if member and role and role not in member.roles:
-                    try:
-                        await member.add_roles(role, reason=f"EventCheckin event #{event_id} attendance")
-                        rewards += 1
-                    except discord.HTTPException:
-                        errors += 1
-            elif record.get("status") == "going":
-                record["status"] = "no_show"
-                no_shows += 1
-        event.update(status="finalized", finalized_at=self._now(), finalized_by=ctx.author.id)
-        await self._save(ctx.guild, events, event)
+        reward_users: list[int] = []
+        role_id: int | None = None
+
+        def apply(item: dict[str, Any]) -> None:
+            nonlocal checked, no_shows, role_id
+            checked = no_shows = 0
+            reward_users.clear()
+            role_id = item.get("reward_role_id")
+            for record in item.get("attendees", {}).values():
+                if record.get("checked_in_at"):
+                    record["status"] = "checked_in"
+                    checked += 1
+                    reward_users.append(record["user_id"])
+                elif record.get("status") == "going":
+                    record["status"] = "no_show"
+                    no_shows += 1
+            item.update(status="finalized", finalized_at=self._now(), finalized_by=ctx.author.id)
+
+        event = await self._mutate(ctx.guild, event_id, apply)
+        # Roles are granted after the write, outside the lock.
+        role = ctx.guild.get_role(role_id) if role_id else None
+        for user_id in reward_users:
+            member = ctx.guild.get_member(user_id)
+            if member and role and role not in member.roles:
+                try:
+                    await member.add_roles(role, reason=f"EventCheckin event #{event_id} attendance")
+                    rewards += 1
+                except discord.HTTPException:
+                    errors += 1
         await self._refresh(ctx.guild, event)
         await self._log(
             ctx.guild,
@@ -676,9 +700,13 @@ class EventCheckin(DashboardIntegration, commands.Cog):
     @commands.admin_or_permissions(manage_events=True)
     async def cancel(self, ctx: commands.Context, event_id: int, *, reason: str = "") -> None:
         """Cancel an event without deleting its attendance record."""
-        events, event = await self._event(ctx.guild, event_id)
-        event.update(status="cancelled", cancel_reason=reason[:500], finalized_at=self._now(), finalized_by=ctx.author.id)
-        await self._save(ctx.guild, events, event)
+        event = await self._mutate(
+            ctx.guild,
+            event_id,
+            lambda item: item.update(
+                status="cancelled", cancel_reason=reason[:500], finalized_at=self._now(), finalized_by=ctx.author.id
+            ),
+        )
         await self._refresh(ctx.guild, event)
         notified = 0
         for record in list(event.get("attendees", {}).values())[:100]:
@@ -733,22 +761,31 @@ class EventCheckin(DashboardIntegration, commands.Cog):
     @commands.admin_or_permissions(manage_events=True)
     async def series_cancel(self, ctx: commands.Context, event_id: int, *, reason: str = "") -> None:
         """Cancel future draft/open occurrences in a recurrence series."""
-        events, source = await self._event(ctx.guild, event_id)
+        _events, source = await self._event(ctx.guild, event_id)
         group = source.get("recurrence_group")
         if not group:
             raise commands.BadArgument("That event is not part of a recurrence series.")
         now = self._now()
-        selected = [
-            item
-            for item in events.values()
-            if item.get("recurrence_group") == group
-            and item.get("status") in {"draft", "open"}
-            and int(item.get("starts_at", 0)) >= now
-        ]
-        for item in selected:
-            item.update(status="cancelled", cancel_reason=reason[:500], finalized_at=now, finalized_by=ctx.author.id)
-            events[str(item["event_id"])] = item
-        await self.config.guild(ctx.guild).events.set(events)
+
+        def cancel_future(tx: Tx) -> list[dict[str, Any]]:
+            cancelled: list[dict[str, Any]] = []
+            for item in tx.items.values():
+                if (
+                    item.get("recurrence_group") == group
+                    and item.get("status") in {"draft", "open"}
+                    and int(item.get("starts_at", 0)) >= now
+                ):
+                    item.update(
+                        status="cancelled",
+                        cancel_reason=reason[:500],
+                        finalized_at=now,
+                        finalized_by=ctx.author.id,
+                        updated_at=now,
+                    )
+                    cancelled.append(copy.deepcopy(item))
+            return cancelled
+
+        selected = await self.store.edit(ctx.guild.id, cancel_future)
         for item in selected:
             await self._refresh(ctx.guild, item)
         await ctx.send(f"Cancelled **{len(selected)}** future occurrence(s).")
