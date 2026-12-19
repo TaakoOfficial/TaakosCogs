@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.1.2]
+
+- Security: the WHMCS URL must use https:// so API credentials are never sent in clear text, and API requests no longer follow redirects, which could re-send the credentials to another host. Existing http:// configurations must be updated.
+
 ## [1.1.1] - 2026-08-04
 
 - Removed the obsolete admin username/password fallback and its legacy MD5 password transformation. WHMCS API identifier/secret credentials are now the only supported authentication method, matching the cog's setup commands and dashboard.

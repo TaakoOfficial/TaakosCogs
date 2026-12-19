@@ -144,8 +144,10 @@ def validate_url(url: str) -> str:
 
     url = url.strip()
 
-    # Add https:// if no protocol specified
-    if not url.startswith(("http://", "https://")):
+    # Add https:// if no protocol specified; plain http would send API credentials in clear text
+    if url.lower().startswith("http://"):
+        raise ValidationError("The WHMCS URL must use https://")
+    if not url.startswith("https://"):
         url = "https://" + url
 
     # Basic URL validation

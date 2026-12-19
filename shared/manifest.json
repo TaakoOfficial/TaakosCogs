@@ -1,3 +1,12 @@
 {
-    "locked_store.py": ["eventcheckin"]
+    "locked_store.py": [
+        "eventcheckin"
+    ],
+    "url_safety.py": [
+        "emojiporter",
+        "fivemstatus",
+        "linksentinel",
+        "messagestudio",
+        "welcome"
+    ]
 }

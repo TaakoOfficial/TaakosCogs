@@ -24,3 +24,11 @@ def test_whmcs_rejects_requests_without_api_credentials() -> None:
     with pytest.raises(WHMCSAuthenticationError, match="No authentication credentials"):
         client._build_request_data("GetClients")
     assert not hasattr(client, "set_admin_credentials")
+
+
+def test_whmcs_url_validation_rejects_plain_http() -> None:
+    from whmcs.validation_utils import ValidationError, validate_url
+
+    with pytest.raises(ValidationError, match="https"):
+        validate_url("http://billing.example.com")
+    assert validate_url("billing.example.com/") == "https://billing.example.com"

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.1
+
+- Security: server status requests refuse private/loopback/link-local hosts (including via DNS and redirects), so a server address can no longer be used to probe the bot host's internal network.
+
 ## 1.3.0 - 2026-07-16
 
 - Added standalone Red-Web-Dashboard integration for viewing visible commands and current server configuration.

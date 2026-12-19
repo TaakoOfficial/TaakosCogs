@@ -195,7 +195,14 @@ class WHMCSAPIClient:
         )
 
         try:
-            async with self.session.post(self.api_url, data=data) as response:
+            if not self.api_url.lower().startswith("https://"):
+                raise WHMCSAPIError("The WHMCS URL must use https:// so API credentials are not sent in plain text.")
+            # Never follow redirects: a 307/308 would re-POST the API credentials to another host.
+            async with self.session.post(self.api_url, data=data, allow_redirects=False) as response:
+                if 300 <= response.status < 400:
+                    raise WHMCSAPIError(
+                        "The WHMCS server redirected the API request. Set the final https:// URL of your WHMCS install."
+                    )
                 response_data = await response.json()
 
                 # Check for API errors

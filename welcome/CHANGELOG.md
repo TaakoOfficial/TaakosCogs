@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.1
+
+- Internal: refreshed the shared outbound URL guard (adds redirect probing and a TLS probe used by other cogs). No behaviour change.
+
 ## 1.4.0 - 2026-07-16
 
 - Reorganized the dashboard into responsive Settings, Image, Preview, and Placeholders tabs that remain selected after form submissions.

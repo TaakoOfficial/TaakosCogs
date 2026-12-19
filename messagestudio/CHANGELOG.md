@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.3
+
+- Internal: refreshed the shared outbound URL guard (adds redirect probing and a TLS probe used by other cogs). No behaviour change.
+
 ## 2.0.2
 
 - Fixed select menu choices staying selected after a component action ran, which resubmitted them (and re-toggled roles) when the menu was reopened. The message is now re-rendered to clear the selection.
