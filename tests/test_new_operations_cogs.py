@@ -177,15 +177,37 @@ def test_calendar_export_is_stable_and_escapes_text() -> None:
     assert escape_ics("a,b;c") == "a\\,b\\;c"
 
 
-def test_eventcheckin_integration_service_creates_bounded_draft() -> None:
-    guild_config = FakeGuildConfig(next_event_id=4, events={})
-    cog = EventCheckin.__new__(EventCheckin)
-    cog.config = FakeConfig(guild_config)
-    cog._now = lambda: 1_700_000_000
+def _eventcheckin_cog(tmp_path, now: int) -> EventCheckin:
+    import random
+    import uuid
+    import weakref
 
-    event = asyncio.run(
-        cog.create_draft_service(
-            object(),
+    from redbot.core import Config, _drivers
+    from redbot.core import config as config_module
+
+    from eventcheckin.locked_store import LockedStore
+
+    driver = _drivers.get_driver("PyTest", str(random.randint(1, 999999)), data_path_override=tmp_path / uuid.uuid4().hex)
+    config_module._config_cache = weakref.WeakValueDictionary()
+    config = Config(cog_name="PyTest", unique_identifier=driver.unique_cog_identifier, driver=driver, force_registration=True)
+    config.register_guild(events={}, next_event_id=1)
+    cog = EventCheckin.__new__(EventCheckin)
+    cog.config = config
+    cog.store = LockedStore(config, "events", counter="next_event_id")
+    cog._now = lambda: now
+    return cog
+
+
+class _Guild:
+    id = 77
+
+
+def test_eventcheckin_integration_service_creates_bounded_draft(tmp_path) -> None:
+    cog = _eventcheckin_cog(tmp_path, 1_700_000_000)
+
+    async def scenario():
+        event = await cog.create_draft_service(
+            _Guild(),
             actor_id=12,
             starts_at=1_800_000_000,
             capacity=25,
@@ -194,24 +216,40 @@ def test_eventcheckin_integration_service_creates_bounded_draft() -> None:
             source_type="decisionledger",
             source_id=8,
         )
-    )
+        guild_conf = cog.config.guild_from_id(_Guild.id)
+        return event, await guild_conf.events(), await guild_conf.next_event_id()
 
-    assert event["event_id"] == 4
+    event, stored, next_id = asyncio.run(scenario())
+
+    assert event["event_id"] == 1
     assert event["source_type"] == "decisionledger"
     assert event["source_id"] == 8
-    assert guild_config.events.value["4"] is event
-    assert guild_config.next_event_id.value == 5
+    assert stored["1"] == event
+    assert next_id == 2
 
 
-def test_eventcheckin_integration_service_rejects_invalid_window() -> None:
-    cog = EventCheckin.__new__(EventCheckin)
-    cog.config = FakeConfig(FakeGuildConfig(next_event_id=1, events={}))
-    cog._now = lambda: 100
+def test_eventcheckin_concurrent_drafts_get_unique_ids(tmp_path) -> None:
+    cog = _eventcheckin_cog(tmp_path, 1_700_000_000)
+
+    async def scenario():
+        return await asyncio.gather(
+            *(
+                cog.create_draft_service(_Guild(), actor_id=1, starts_at=1_800_000_000, capacity=0, title=f"E{i}")
+                for i in range(20)
+            )
+        )
+
+    events = asyncio.run(scenario())
+    assert sorted(event["event_id"] for event in events) == list(range(1, 21))
+
+
+def test_eventcheckin_integration_service_rejects_invalid_window(tmp_path) -> None:
+    cog = _eventcheckin_cog(tmp_path, 100)
 
     with pytest.raises(commands.BadArgument, match="future"):
         asyncio.run(
             cog.create_draft_service(
-                object(),
+                _Guild(),
                 actor_id=12,
                 starts_at=100,
                 capacity=0,

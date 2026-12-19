@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.0
+
+- Fixed lost updates: RSVPs, withdrawals, check-ins and staff changes made while a reminder or another command was running are no longer overwritten, the capacity limit can no longer be exceeded by simultaneous RSVPs, and concurrent event creation can no longer hand out duplicate event IDs. All event changes now go through one locked store, and Discord calls happen after the lock is released.
+- A failure while sending reminders in one server no longer stops reminders for every other server, and is now logged.
+
 ## 1.3.0
 
 - Added reusable event templates, recurrence-series inspection and cancellation, aggregate attendance analytics, attendee cancellation notices, schema migrations, concurrency-safe event IDs, and OperationsCenter auditing.
