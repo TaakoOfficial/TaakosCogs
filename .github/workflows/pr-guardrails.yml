@@ -26,6 +26,9 @@ jobs:
         with:
           fail-on-severity: high
           show-patched-versions: true
+          # virtualenv is a dev-only transitive dependency of pre-commit. Patched releases need
+          # packaging>=26.3, which Red still caps below. Remove once Red allows it.
+          allow-ghsas: GHSA-394h-qwmc-48pf, GHSA-5vjq-rrrf-7h2q, GHSA-6w3r-xr62-4xcp, GHSA-8rjx-v5ww-45pp, GHSA-94p9-xgh2-xp45, GHSA-c947-3pg5-gm8q, GHSA-c978-59m8-c77v, GHSA-p58f-9548-mpm2, GHSA-vxj4-q4g9-crj7, GHSA-x78j-v8h9-3j2q
 
   cog-policy:
     name: Cog Release Policy
