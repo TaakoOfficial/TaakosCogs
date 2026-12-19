@@ -1,5 +1,9 @@
 # 🌦️ RandomWeather Changelog
 
+## [2.4.3]
+
+- Fixed: the daily post is no longer skipped when a one-minute tick is delayed; it now posts once if the scheduled time passed within the last 30 minutes and nothing has posted since. The loop waits for the bot to be ready in `before_loop` instead of inside every pass.
+
 ## [2.4.2]
 
 - Internal: the dashboard page now uses the shared dashboard helpers (permission check, form and CSRF handling) instead of its own copy. No visible change, except that a numeric 0 or boolean false sent as JSON is now read as "0"/"False" rather than an empty value.

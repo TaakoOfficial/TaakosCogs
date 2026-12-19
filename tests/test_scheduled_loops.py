@@ -245,3 +245,83 @@ def test_giveaway_announcement_is_abandoned_after_an_hour(tmp_path) -> None:
 
     assert asyncio.run(scenario()) is True
     channel.send.assert_not_awaited()
+
+
+# --- randomweather daily post and communitypulse erasure ------------------------------------------
+
+
+def test_daily_post_catches_a_late_tick_exactly_once() -> None:
+    from datetime import datetime
+
+    import pytz
+
+    from randomweather.time_utils import daily_post_due
+
+    tz = pytz.timezone("UTC")
+    at = lambda hour, minute: datetime(2026, 5, 4, hour, minute, 30, tzinfo=tz)  # noqa: E731
+    scheduled = datetime(2026, 5, 4, 9, 0, tzinfo=tz).timestamp()
+
+    assert daily_post_due(at(8, 59), 9, 0, 0) is None  # not yet
+    assert daily_post_due(at(9, 0), 9, 0, 0) == scheduled  # on time
+    assert daily_post_due(at(9, 12), 9, 0, 0) == scheduled  # a late tick still posts
+    assert daily_post_due(at(9, 12), 9, 0, scheduled + 30) is None  # already posted since
+    assert daily_post_due(at(9, 12), 9, 0, scheduled - 86_400) == scheduled  # yesterday's post does not count
+    assert daily_post_due(at(14, 0), 9, 0, 0) is None  # bot was down for hours: no stale post
+
+
+def _pulse_cog(tmp_path: Path):
+    from communitypulse.communitypulse import CommunityPulse
+
+    config = make_config(tmp_path, members={}, last_flush_at=0, enabled=True)
+    cog = object.__new__(CommunityPulse)
+    cog.config = config
+    cog._pending = {}
+    cog._write_lock = asyncio.Lock()
+    from collections import defaultdict
+
+    cog._pending = defaultdict(dict)
+    cog._now = lambda: 1_000
+    return cog, config
+
+
+def test_erasure_during_a_flush_is_not_undone_by_the_flush(tmp_path) -> None:
+    cog, config = _pulse_cog(tmp_path)
+    guild = SimpleNamespace(id=1, get_member=lambda _id: None, default_role=None)
+    original_write = cog._write_pending
+
+    async def slow_write(target, pending):
+        await asyncio.sleep(0.05)  # the erasure request arrives while the flush is mid-write
+        return await original_write(target, pending)
+
+    cog._write_pending = slow_write
+
+    async def scenario():
+        cog._pending[1][42] = {"count": 3, "first_at": 10, "last_at": 20}
+
+        async def erase_soon():
+            await asyncio.sleep(0.01)
+            await cog.red_delete_data_for_user(requester="user", user_id=42)
+
+        await asyncio.gather(cog._flush_guild(guild), erase_soon())
+        return await config.guild_from_id(1).members()
+
+    assert "42" not in asyncio.run(scenario())
+
+
+def test_failed_flush_restores_counts(tmp_path) -> None:
+    cog, _config = _pulse_cog(tmp_path)
+    guild = SimpleNamespace(id=1)
+
+    async def boom(_guild, _pending):
+        raise OSError("disk full")
+
+    cog._write_pending = boom
+
+    async def scenario():
+        cog._pending[1][7] = {"count": 2, "first_at": 5, "last_at": 6}
+        with pytest.raises(OSError, match="disk full"):
+            await cog._flush_guild(guild)
+        cog._pending[1][7]["count"] += 1  # a message arrived meanwhile
+        return cog._pending[1][7]
+
+    assert asyncio.run(scenario()) == {"count": 3, "first_at": 5, "last_at": 6}

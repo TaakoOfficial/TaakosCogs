@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 import logging
@@ -33,6 +34,9 @@ class CommunityPulse(DashboardIntegration, commands.Cog):
     def __init__(self, bot: Red) -> None:
         self.bot = bot
         self._pending: dict[int, dict[int, dict[str, int]]] = defaultdict(dict)
+        # Serialises flushing against erasure: counts popped for a flush are written (or restored)
+        # before an erasure can run, so a deleted user's record cannot be re-created by a flush.
+        self._write_lock = asyncio.Lock()
         self.config = Config.get_conf(self, identifier=self.CONFIG_IDENTIFIER, force_registration=True)
         self.config.register_guild(
             enabled=False,
@@ -56,27 +60,34 @@ class CommunityPulse(DashboardIntegration, commands.Cog):
         return int(time.time())
 
     async def _flush_guild(self, guild: discord.Guild) -> int:
-        pending = self._pending.pop(guild.id, {})
-        if not pending:
-            return 0
-        try:
-            return await self._write_pending(guild, pending)
-        except BaseException:
-            # Put the counts back so a failed write is retried instead of losing activity.
-            current = self._pending[guild.id]
-            for user_id, update in pending.items():
-                newer = current.get(user_id)
-                if newer:
-                    newer["count"] += update["count"]
-                    newer["first_at"] = min(newer["first_at"], update["first_at"])
-                    newer["last_at"] = max(newer["last_at"], update["last_at"])
-                else:
-                    current[user_id] = update
-            raise
+        async with self._write_lock:
+            pending = self._pending.pop(guild.id, {})
+            if not pending:
+                return 0
+            try:
+                return await self._write_pending(guild, pending)
+            except BaseException:
+                # Put the counts back so a failed write is retried instead of losing activity.
+                current = self._pending[guild.id]
+                for user_id, update in pending.items():
+                    newer = current.get(user_id)
+                    if newer:
+                        newer["count"] += update["count"]
+                        newer["first_at"] = min(newer["first_at"], update["first_at"])
+                        newer["last_at"] = max(newer["last_at"], update["last_at"])
+                    else:
+                        current[user_id] = update
+                raise
 
     async def _write_pending(self, guild: discord.Guild, pending: dict[int, dict[str, int]]) -> int:
         conf = self.config.guild(guild)
-        records = await conf.members()
+        # Atomic read-modify-write: listeners such as joins and leaves edit the same dict.
+        async with conf.members() as records:
+            self._apply_pending(guild, records, pending)
+        await conf.last_flush_at.set(self._now())
+        return len(pending)
+
+    def _apply_pending(self, guild: discord.Guild, records: dict[str, Any], pending: dict[int, dict[str, int]]) -> None:
         for user_id, update in pending.items():
             member = guild.get_member(user_id)
             key = str(user_id)
@@ -98,9 +109,6 @@ class CommunityPulse(DashboardIntegration, commands.Cog):
             record["left_at"] = None
             if member:
                 record["role_ids"] = [role.id for role in member.roles if role != guild.default_role and not role.managed]
-        await conf.members.set(records)
-        await conf.last_flush_at.set(self._now())
-        return len(pending)
 
     async def _flush_all(self) -> None:
         for guild_id in list(self._pending):
@@ -110,12 +118,13 @@ class CommunityPulse(DashboardIntegration, commands.Cog):
         await each_guild(guilds, self._flush_guild, log=log, what="CommunityPulse flush")
 
     async def red_delete_data_for_user(self, *, requester: str, user_id: int) -> None:
-        for pending in self._pending.values():
-            pending.pop(user_id, None)
-        for guild_id in await self.config.all_guilds():
-            conf = self.config.guild_from_id(guild_id)
-            async with conf.members() as records:
-                records.pop(str(user_id), None)
+        async with self._write_lock:
+            for pending in self._pending.values():
+                pending.pop(user_id, None)
+            for guild_id in await self.config.all_guilds():
+                conf = self.config.guild_from_id(guild_id)
+                async with conf.members() as records:
+                    records.pop(str(user_id), None)
 
     @tasks.loop(minutes=5)
     async def flush_loop(self) -> None:
