@@ -38,6 +38,29 @@ def should_post_now(
     return current_time.hour == target_hour and current_time.minute == target_minute and current_time.second < 60
 
 
+def daily_post_due(
+    now: datetime,
+    target_hour: int,
+    target_minute: int,
+    last_refresh: float,
+    *,
+    max_late_seconds: int = 30 * 60,
+) -> float | None:
+    """Return today's scheduled timestamp if the daily post is due and not yet made, else ``None``.
+
+    Replaces an exact-minute match: a tick delayed past the minute (slow pass, restart, event-loop
+    stall) used to skip the day's post entirely. Now any tick up to ``max_late_seconds`` after the
+    scheduled time posts it once. ``last_refresh`` (set only after a successful post, and reset
+    when the schedule changes) is the dedupe: once anything has posted since the scheduled time,
+    the daily post is not made again. A bot down longer than the window does not post stale weather.
+    """
+    scheduled = now.replace(hour=target_hour, minute=target_minute, second=0, microsecond=0)
+    if now < scheduled or (now - scheduled).total_seconds() > max_late_seconds:
+        return None
+    stamp = scheduled.timestamp()
+    return stamp if last_refresh < stamp else None
+
+
 def calculate_next_refresh_time(
     last_refresh: float,
     refresh_interval: int | None,

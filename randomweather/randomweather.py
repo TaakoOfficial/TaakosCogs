@@ -13,7 +13,7 @@ from redbot.core import Config, app_commands, commands
 
 from .dashboard_integration import DashboardIntegration
 from .file_utils import write_last_posted
-from .time_utils import calculate_next_refresh_time, should_post_now
+from .time_utils import calculate_next_refresh_time, daily_post_due, should_post_now
 from .weather_utils import (
     create_weather_embed,
     generate_extreme_weather,
@@ -522,8 +522,6 @@ class WeatherCog(DashboardIntegration, commands.Cog):
     @tasks.loop(minutes=1)
     async def weather_update_loop(self) -> None:
         """Check and post weather updates."""
-        await self.bot.wait_until_ready()
-
         try:
             all_guilds = await self.config.all_guilds()
             for guild_id, guild_settings in all_guilds.items():
@@ -540,7 +538,13 @@ class WeatherCog(DashboardIntegration, commands.Cog):
                     if refresh_time and isinstance(refresh_time, str):
                         target_hour = int(refresh_time[:2])
                         target_minute = int(refresh_time[2:])
-                        if should_post_now(now, target_hour, target_minute):
+                        due_at = daily_post_due(
+                            now,
+                            target_hour,
+                            target_minute,
+                            float(guild_settings.get("last_refresh") or 0),
+                        )
+                        if due_at is not None:
                             await self._post_weather_update(
                                 guild_id,
                                 guild_settings,
@@ -574,14 +578,18 @@ class WeatherCog(DashboardIntegration, commands.Cog):
         except RECOVERABLE_EXCEPTIONS as e:
             log.error("Error in weather update loop: %s", e)
 
+    @weather_update_loop.before_loop
+    async def _before_weather_update_loop(self) -> None:
+        await self.bot.wait_until_ready()
+
     async def _post_weather_update(
         self,
         guild_id: int,
         guild_settings: dict[str, Any],
         scheduled_time: float | None = None,
         is_forced: bool = False,
-    ) -> None:
-        """Post a weather update."""
+    ) -> bool:
+        """Post a weather update. Returns True only when the message was actually sent."""
         try:
             time_zone = cast("str", guild_settings.get("time_zone", "UTC"))
             weather_data = generate_weather(time_zone)
@@ -589,7 +597,7 @@ class WeatherCog(DashboardIntegration, commands.Cog):
 
             channel = self.bot.get_channel(guild_settings["channel_id"])
             if not isinstance(channel, discord.TextChannel):
-                return
+                return False
 
             content = None
             if guild_settings.get("tag_role"):
@@ -605,9 +613,11 @@ class WeatherCog(DashboardIntegration, commands.Cog):
                     current_time.timestamp(),
                 )
             write_last_posted()
+            return True
 
         except RECOVERABLE_EXCEPTIONS as e:
             log.error(f"Error posting weather update for guild {guild_id}: {e}")
+            return False
 
     async def _post_extreme_weather_update(
         self,
