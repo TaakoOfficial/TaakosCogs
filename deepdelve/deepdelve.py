@@ -2104,6 +2104,26 @@ class DeepDelve(DashboardIntegration, commands.Cog):
     def _guild_lock_for(self, guild_id: int) -> asyncio.Lock:
         return self._guild_locks.setdefault(guild_id, asyncio.Lock())
 
+    async def _refresh_profile(self, profile: dict[str, Any], guild_id: int, user_id: int) -> dict[str, Any]:
+        """Reload ``profile`` in place; call under ``_locked`` so later writes cannot clobber newer data."""
+        profile.clear()
+        profile.update(await self._get_profile(guild_id, user_id))
+        return profile
+
+    @contextlib.asynccontextmanager
+    async def _locked(self, guild_id: int, *user_ids: int):
+        """Hold the guild lock, then each player's lock in ascending id order.
+
+        Anything that changes a shared record (auctions) and a player's profile together must use
+        this, so ordinary per-player actions cannot interleave and overwrite the profile. The fixed
+        order (guild first, players sorted) keeps two such operations from deadlocking.
+        """
+        async with contextlib.AsyncExitStack() as stack:
+            await stack.enter_async_context(self._guild_lock_for(guild_id))
+            for user_id in sorted(set(user_ids)):
+                await stack.enter_async_context(self._lock_for(guild_id, user_id))
+            yield
+
     @classmethod
     def _safe_config_merge(cls, defaults: Any, current: Any) -> Any:
         """Overlay raw Config data without recursing into ``None`` defaults."""
@@ -9222,7 +9242,11 @@ class DeepDelve(DashboardIntegration, commands.Cog):
         if profile["party_id"]:
             await ctx.send("Leave your current party first.")
             return
-        async with self._guild_lock_for(ctx.guild.id):
+        async with self._locked(ctx.guild.id, ctx.author.id):
+            await self._refresh_profile(profile, ctx.guild.id, ctx.author.id)
+            if profile["party_id"]:
+                await ctx.send("Leave your current party first.")
+                return
             parties = await self.config.guild(ctx.guild).parties()
             code = short_code("P", parties)
             parties[code] = {"leader": ctx.author.id, "members": [ctx.author.id]}
@@ -9243,7 +9267,11 @@ class DeepDelve(DashboardIntegration, commands.Cog):
             await ctx.send("Leave your current party first.")
             return
         code = code.upper()
-        async with self._guild_lock_for(ctx.guild.id):
+        async with self._locked(ctx.guild.id, ctx.author.id):
+            await self._refresh_profile(profile, ctx.guild.id, ctx.author.id)
+            if profile["party_id"]:
+                await ctx.send("Leave your current party first.")
+                return
             parties = await self.config.guild(ctx.guild).parties()
             party = parties.get(code)
             if not party:
@@ -9268,7 +9296,11 @@ class DeepDelve(DashboardIntegration, commands.Cog):
         if not profile or not profile["party_id"]:
             await ctx.send("You are not in a party.")
             return
-        async with self._guild_lock_for(ctx.guild.id):
+        async with self._locked(ctx.guild.id, ctx.author.id):
+            await self._refresh_profile(profile, ctx.guild.id, ctx.author.id)
+            if not profile["party_id"]:
+                await ctx.send("You are not in a party.")
+                return
             parties = await self.config.guild(ctx.guild).parties()
             code = profile["party_id"]
             party = parties.get(code)
@@ -9371,7 +9403,16 @@ class DeepDelve(DashboardIntegration, commands.Cog):
         if profile["gold"] < fee:
             await ctx.send(f"Listing requires a non-refundable **{self._money(profile, fee)}** auction fee.")
             return
-        async with self._guild_lock_for(ctx.guild.id):
+        async with self._locked(ctx.guild.id, ctx.author.id):
+            # Re-read under the locks: the profile read above may be stale by now.
+            profile = await self._get_profile(ctx.guild.id, ctx.author.id)
+            index = next(
+                (index for index, item in enumerate(profile["inventory"]) if str(item["id"]) == item_id),
+                None,
+            )
+            if index is None or profile["inventory"][index].get("bound") or profile["gold"] < fee:
+                await ctx.send("That item is no longer available to list, or you can no longer afford the fee.")
+                return
             auctions = await self.config.guild(ctx.guild).auctions()
             if len(auctions) >= 100:
                 await ctx.send("The auction house has reached its 100-listing limit.")
@@ -9401,10 +9442,15 @@ class DeepDelve(DashboardIntegration, commands.Cog):
         if not buyer:
             return
         auction_id = auction_id.upper()
-        async with self._guild_lock_for(ctx.guild.id):
+        listing = (await self.config.guild(ctx.guild).auctions()).get(auction_id)
+        if not listing:
+            await ctx.send("That auction no longer exists.")
+            return
+        # Lock the seller's profile as well as the buyer's: both are written below.
+        async with self._locked(ctx.guild.id, ctx.author.id, int(listing["seller"])):
             auctions = await self.config.guild(ctx.guild).auctions()
             record = auctions.get(auction_id)
-            if not record:
+            if not record or int(record["seller"]) != int(listing["seller"]):
                 await ctx.send("That auction no longer exists.")
                 return
             if record["seller"] == ctx.author.id:
@@ -9444,7 +9490,8 @@ class DeepDelve(DashboardIntegration, commands.Cog):
         if not profile:
             return
         auction_id = auction_id.upper()
-        async with self._guild_lock_for(ctx.guild.id):
+        async with self._locked(ctx.guild.id, ctx.author.id):
+            profile = await self._get_profile(ctx.guild.id, ctx.author.id)
             auctions = await self.config.guild(ctx.guild).auctions()
             record = auctions.get(auction_id)
             if not record or record["seller"] != ctx.author.id:
@@ -9503,7 +9550,11 @@ class DeepDelve(DashboardIntegration, commands.Cog):
         if profile["gold"] < cost:
             await ctx.send(f"Founding a guild costs **{self._money(profile, cost)}**.")
             return
-        async with self._guild_lock_for(ctx.guild.id):
+        async with self._locked(ctx.guild.id, ctx.author.id):
+            await self._refresh_profile(profile, ctx.guild.id, ctx.author.id)
+            if profile["player_guild_id"] or profile["gold"] < cost:
+                await ctx.send("You can no longer found a guild: you already belong to one or cannot afford it.")
+                return
             guilds = await self.config.guild(ctx.guild).player_guilds()
             if any(record["name"].casefold() == name.strip().casefold() for record in guilds.values()):
                 await ctx.send("A player guild already uses that name.")
@@ -9537,7 +9588,11 @@ class DeepDelve(DashboardIntegration, commands.Cog):
             await ctx.send("Leave your current guild first.")
             return
         code = code.upper()
-        async with self._guild_lock_for(ctx.guild.id):
+        async with self._locked(ctx.guild.id, ctx.author.id):
+            await self._refresh_profile(profile, ctx.guild.id, ctx.author.id)
+            if profile["player_guild_id"]:
+                await ctx.send("Leave your current guild first.")
+                return
             guilds = await self.config.guild(ctx.guild).player_guilds()
             record = guilds.get(code)
             if not record:
@@ -9569,7 +9624,11 @@ class DeepDelve(DashboardIntegration, commands.Cog):
         if amount < 1 or profile["gold"] < amount:
             await ctx.send("Choose a positive amount you can afford.")
             return
-        async with self._guild_lock_for(ctx.guild.id):
+        async with self._locked(ctx.guild.id, ctx.author.id):
+            await self._refresh_profile(profile, ctx.guild.id, ctx.author.id)
+            if not profile["player_guild_id"] or profile["gold"] < amount:
+                await ctx.send("Choose a positive amount you can afford.")
+                return
             guilds = await self.config.guild(ctx.guild).player_guilds()
             record = guilds.get(profile["player_guild_id"])
             if not record:
@@ -9605,7 +9664,11 @@ class DeepDelve(DashboardIntegration, commands.Cog):
         if not profile or not profile["player_guild_id"]:
             await ctx.send("You are not in a player guild.")
             return
-        async with self._guild_lock_for(ctx.guild.id):
+        async with self._locked(ctx.guild.id, ctx.author.id):
+            await self._refresh_profile(profile, ctx.guild.id, ctx.author.id)
+            if not profile["player_guild_id"]:
+                await ctx.send("You are not in a player guild.")
+                return
             guilds = await self.config.guild(ctx.guild).player_guilds()
             code = profile["player_guild_id"]
             record = guilds.get(code)
@@ -9690,7 +9753,15 @@ class DeepDelve(DashboardIntegration, commands.Cog):
         if item_id in profile.get("favorite_items", []):
             await ctx.send("That item is favorited. Unfavorite it before depositing it.")
             return
-        async with self._guild_lock_for(ctx.guild.id):
+        async with self._locked(ctx.guild.id, ctx.author.id):
+            await self._refresh_profile(profile, ctx.guild.id, ctx.author.id)
+            index = next(
+                (index for index, item in enumerate(profile["inventory"]) if str(item["id"]) == item_id),
+                None,
+            )
+            if not profile["player_guild_id"] or index is None or profile["inventory"][index].get("bound"):
+                await ctx.send("No tradable inventory item matches that ID.")
+                return
             guilds = await self.config.guild(ctx.guild).player_guilds()
             record = guilds.get(profile["player_guild_id"])
             if not record:
@@ -9718,7 +9789,11 @@ class DeepDelve(DashboardIntegration, commands.Cog):
         if len(profile["inventory"]) >= 25:
             await ctx.send("Your inventory is full.")
             return
-        async with self._guild_lock_for(ctx.guild.id):
+        async with self._locked(ctx.guild.id, ctx.author.id):
+            await self._refresh_profile(profile, ctx.guild.id, ctx.author.id)
+            if not profile["player_guild_id"] or len(profile["inventory"]) >= 25:
+                await ctx.send("Your inventory is full.")
+                return
             guilds = await self.config.guild(ctx.guild).player_guilds()
             record = guilds.get(profile["player_guild_id"])
             if not record or record["owner"] != ctx.author.id:
@@ -9771,7 +9846,11 @@ class DeepDelve(DashboardIntegration, commands.Cog):
         if wager < 0 or challenger["gold"] < wager:
             await ctx.send("Choose a wager you can currently afford.")
             return
-        async with self._guild_lock_for(ctx.guild.id):
+        async with self._locked(ctx.guild.id, ctx.author.id):
+            await self._refresh_challenger(challenger, ctx.guild.id, ctx.author.id)
+            if wager < 0 or challenger["gold"] < wager:
+                await ctx.send("Choose a wager you can currently afford.")
+                return
             arenas = await self.config.guild(ctx.guild).arenas()
             duel_id = short_code("D", arenas)
             starting_gold = challenger["gold"]
@@ -9795,10 +9874,19 @@ class DeepDelve(DashboardIntegration, commands.Cog):
     async def arena_accept(self, ctx: commands.Context, duel_id: str) -> None:
         """Accept and resolve a pending arena challenge."""
         duel_id = duel_id.upper()
-        async with self._guild_lock_for(ctx.guild.id):
+        pending = (await self.config.guild(ctx.guild).arenas()).get(duel_id)
+        if not pending:
+            await ctx.send("That is not a pending challenge addressed to you.")
+            return
+        async with self._locked(ctx.guild.id, ctx.author.id, int(pending["challenger"])):
             arenas = await self.config.guild(ctx.guild).arenas()
             duel = arenas.get(duel_id)
-            if not duel or duel["status"] != "pending" or duel["opponent"] != ctx.author.id:
+            if (
+                not duel
+                or duel["status"] != "pending"
+                or duel["opponent"] != ctx.author.id
+                or int(duel["challenger"]) != int(pending["challenger"])
+            ):
                 await ctx.send("That is not a pending challenge addressed to you.")
                 return
             challenger_member = ctx.guild.get_member(int(duel["challenger"]))
@@ -9857,10 +9945,14 @@ class DeepDelve(DashboardIntegration, commands.Cog):
     async def arena_decline(self, ctx: commands.Context, duel_id: str) -> None:
         """Decline a pending challenge and refund its wager."""
         duel_id = duel_id.upper()
-        async with self._guild_lock_for(ctx.guild.id):
+        pending = (await self.config.guild(ctx.guild).arenas()).get(duel_id)
+        if not pending:
+            await ctx.send("That is not a pending challenge addressed to you.")
+            return
+        async with self._locked(ctx.guild.id, ctx.author.id, int(pending["challenger"])):
             arenas = await self.config.guild(ctx.guild).arenas()
             duel = arenas.get(duel_id)
-            if not duel or duel["opponent"] != ctx.author.id:
+            if not duel or duel["opponent"] != ctx.author.id or int(duel["challenger"]) != int(pending["challenger"]):
                 await ctx.send("That is not a pending challenge addressed to you.")
                 return
             challenger_member = ctx.guild.get_member(int(duel["challenger"]))
@@ -9883,7 +9975,7 @@ class DeepDelve(DashboardIntegration, commands.Cog):
     async def arena_cancel(self, ctx: commands.Context, duel_id: str) -> None:
         """Cancel your pending challenge and recover its escrowed wager."""
         duel_id = duel_id.upper()
-        async with self._guild_lock_for(ctx.guild.id):
+        async with self._locked(ctx.guild.id, ctx.author.id):
             arenas = await self.config.guild(ctx.guild).arenas()
             duel = arenas.get(duel_id)
             if not duel or duel["challenger"] != ctx.author.id:
